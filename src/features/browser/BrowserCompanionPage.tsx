@@ -6,7 +6,8 @@
  * 每个浏览器的连接与保护状态、受保护网站、三个附带功能各去哪看，都在这一页。那三个旧入口只剩一句说明 + 跳到这里。
  *
  * 打开这一页不开任何端口：只有点「连接浏览器」或已经配对过，面板才在本机监听（协议 2）。
- * 保护开不开、受保护网站有哪些，都在插件里设；面板只给「放 / 不放 + 原因」。
+ * 保护开不开跟着面板的 IP 锁（2026-11-28：「IP 锁 → 门禁范围」的「浏览器也归门禁管」，这一页也摆同一个开关）；
+ * 受保护网站名单在插件里设；面板只给「放 / 不放 + 原因」。
  */
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -21,6 +22,7 @@ import {
   Unplug,
 } from "lucide-react";
 import { api } from "../../lib/api";
+import { R } from "../../lib/resources";
 import type { BrowserExtensionFolder } from "../../lib/generated/BrowserExtensionFolder";
 import type { BrowserLinkPairing } from "../../lib/generated/BrowserLinkPairing";
 import type { BrowserLinkStart } from "../../lib/generated/BrowserLinkStart";
@@ -204,6 +206,71 @@ function FolderStep({ folder }: { folder?: BrowserExtensionFolder }) {
           {error}
         </p>
       )}
+    </>
+  );
+}
+
+/**
+ * 「浏览器也归门禁管」（2026-11-28）：跟 IP 锁弹窗「门禁范围」里那一个是同一个设置。
+ * 使用者原话：「IP 锁没有随插件一起同步到浏览器，还要在浏览器上手动切换。」开着时面板把它推给插件，
+ * 插件自己开保护（2 秒内），不用在浏览器里点；关掉插件就自己关保护。
+ */
+function FollowGateRow() {
+  const settings = useResource("settings", R.settings);
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const on = !(settings.data?.browser_outside_gate ?? false);
+  const toggle = async (next: boolean) => {
+    if (!settings.data) return;
+    setBusy(true);
+    try {
+      await api.settingsSave({
+        ...settings.data,
+        browser_outside_gate: !next,
+      });
+      await refresh("settings");
+      toast.ok(
+        next
+          ? "浏览器已归 IP 锁管：已配对的浏览器会自己开启保护"
+          : "浏览器已移出 IP 锁：开关交回插件，要拦就在插件里自己开",
+      );
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <label className="qb-setting-row mt-2" data-testid="browser-follow-gate">
+        <span>
+          <strong>浏览器也归门禁管（跟着 IP 锁）</strong>
+          <small>
+            {on
+              ? "开着：已配对的浏览器自动开启保护，不用在浏览器里点。受保护的网站跟应用用同一个 IP 锁判定 —— 出口在白名单内就能打开，换到白名单外、查不到、手动关门、面板退出或连不上就拦下。白名单是空的时候不拦。"
+              : "关着：面板不替浏览器开保护，开关在插件里（自己开就是原来那套：出口一变就拦，点「重新放行」才放）。打开之后插件会在 2 秒内自己开启保护。"}
+          </small>
+        </span>
+        <input
+          type="checkbox"
+          checked={on}
+          disabled={!settings.data || busy}
+          onChange={(e) => void toggle(e.target.checked)}
+        />
+      </label>
+      <p className="qb-muted">
+        同一个开关也在「IP 锁 →
+        门禁范围」里。旧版插件（0.2.0）不认这个开关：更新面板之后在浏览器扩展页把插件刷新一下（变成
+        0.2.1）。
+        <Button
+          size="sm"
+          variant="ghost"
+          className="ml-1"
+          onClick={() => openSecurity("allowlist")}
+        >
+          打开 IP 锁
+        </Button>
+      </p>
     </>
   );
 }
@@ -437,10 +504,7 @@ export default function BrowserCompanionPage() {
             <p className="qb-muted">
               这是插件默认的名单，各连同子域名。名单只存在插件里：在插件弹窗点「设置」增删，面板这边看不到改过之后的样子。其他网站、其他标签页一律不动。
             </p>
-            <p className="qb-muted">
-              保护默认是关的：在插件弹窗或引导页点「开启保护」才生效，之后只有面板确认出口没问题，受保护的网站才打得开；出口变了、查不到出口、IP
-              锁被手动关闭、面板退出或连不上，一律拦着。随时可以在插件里「暂停保护」，暂停就撤掉全部拦截规则。
-            </p>
+            <FollowGateRow />
           </section>
 
           <section className="qb-section">

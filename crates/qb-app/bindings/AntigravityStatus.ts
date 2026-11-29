@@ -41,6 +41,19 @@ hub_identity_error: string | null, gemini_cli_installed: boolean,
  */
 accounts: AntigravityAccounts, 
 /**
+ * 凭据管理器里那份 Hub 登录此刻记在哪条账户名下（2026-11-28，`hub_slot`）。`None` = 没有槽位，
+ * 或者还没从面板起过 Hub（升级前那份还没认出主人）。
+ */
+hub_owner_label: string | null, 
+/**
+ * 有一份 Hub 登录还没归到任何账户（升级前就有、认不出主人的那份，见 `hub_slot` 模块头「升级」）。
+ */
+hub_unassigned: boolean, 
+/**
+ * 那份的邮箱（本机从 `id_token` 解出来）。解不出来就是 `None`。
+ */
+hub_unassigned_email: string | null, 
+/**
  * 下面那份账户状态读自哪一份 IDE 资料：`"槽位「工作」"` 或 `"默认资料目录"`。
  */
 identity_source: string, 

@@ -19,26 +19,25 @@ Official Claude, Codex and Antigravity accounts, your own API relay routes, the 
 
 The app interface is in Simplified Chinese.
 
-## What's new in 0.25.16
+## What's new in 0.25.17
 
-**The browser helper was rebuilt — you can now find it and it works.**
+**Antigravity (Hub) now keeps one sign-in per account.**
 
-- It ships with the installer and has its own entry on the Extensions page. Three steps: open the extension folder → load it in Chrome → click "连接浏览器" (connect browser).
-- Pair once and you're done: no pairing code to copy. It reconnects by itself after the panel restarts, the port changes, or the browser restarts.
-- Protection blocks only protected sites: once on, claude.ai and the like open only after QB Gate confirms your exit IP is fine. If the exit changes, can't be verified, or the panel quits, those sites are blocked with the reason shown. Other sites and tabs are never touched.
+- Every Antigravity account has its own Hub sign-in, swapped in when you launch the Hub from the panel. A new account opens the Hub at the sign-in screen the first time; once you sign in there it stays with that account, and the other accounts keep theirs.
+- Each account row has a "Hub" badge; click it while it says signed out to launch the Hub with that account. A new account can go straight to "sign in to the Hub".
+- The sign-in you had before upgrading is shown as "unassigned" if the panel can't tell which account it belongs to, and can be assigned to the current account with one click — nothing is lost. The copies are encrypted with Windows' own DPAPI and stay on this computer.
 
-**The relay page was cleaned up, with the same layout.**
+**The browser helper follows the panel's IP lock.**
 
-- Route selection comes down to three ideas: **current route** (changes only when you click "设为当前", set as current), **backup routes** (you pick and order them; used only when the current route fails), and **auto-select** (chooses only among those, cheapest first by default).
-- Clicking a row no longer switches routes, and removing a route or changing the listen scope asks first.
-- The chart switches between requests, tokens and cost. When the current route is paused, the page says why and which backup is in use.
-- A request tries at most 2 routes by default, so a failure costs less across stations.
+- "IP lock → Gate scope" has a new "Browser also under the gate" switch (on by default): paired browsers turn protection on by themselves — no more toggling it in the browser.
+- The same IP-lock verdict as your apps: claude.ai opens while the exit is on the allowlist (switching between allowlisted IPs no longer blocks), and is blocked when the exit leaves the allowlist, can't be verified, or the panel isn't running; it recovers by itself when the exit is back on the allowlist.
+- Needs extension 0.2.1: after updating the panel, click reload on "QB Gate 浏览器助手" in Chrome's extensions page (or restart Chrome).
 
 ## What it does
 
 ### Official accounts and the IP gate
 
-- Manage account slots for Claude, Codex and Antigravity, switch accounts by hand, sign in through the official clients, and view quotas and usage.
+- Manage account slots for Claude, Codex and Antigravity, switch accounts by hand, sign in through the official clients, and view quotas and usage; Antigravity's IDE, Gemini CLI and Hub sign-ins are all kept per account.
 - Set IP and country allowlists for official accounts: checked before launch and every 1–30 seconds while running (5 by default); managed sessions close when the exit isn't allowed or can't be verified.
 - "Close all Claude" errs on the side of closing too much: the MCP servers, terminals and tools Claude started go down with it.
 
@@ -50,7 +49,7 @@ The app interface is in Simplified Chinese.
 
 ### Browser helper (Chrome extension)
 
-- With protection on, protected sites (by default claude.ai, claude.com, anthropic.com, claudeusercontent.com and their subdomains; editable in the extension) open only after the exit IP checks out.
+- Protection follows the panel's IP lock: protected sites (by default claude.ai, claude.com, anthropic.com, claudeusercontent.com and their subdomains; editable in the extension) open only while the exit passes the IP lock — nothing to toggle in the browser.
 - After a browser restart or an extension background restart, those sites stay blocked until the check passes — no gap.
 - Extras: check the current browser's language, time zone, WebRTC and more; reuse New API / Sub2API accounts already signed in to Chrome in the plan checker; read the public model prices a station publishes.
 

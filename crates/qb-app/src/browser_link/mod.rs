@@ -263,6 +263,8 @@ impl Ending {
 pub type Authority = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Judgement> + Send>> + Send + Sync>;
 pub type Interval = Arc<dyn Fn() -> Duration + Send + Sync>;
 pub type Events = Arc<dyn Fn(&str) + Send + Sync>;
+/// 浏览器此刻归不归 IP 锁管（2026-11-28）。正式面板读设置 `browser_outside_gate` + 白名单不空。
+pub type FollowGate = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// 「查套路免登录」「公开价格」那几条路由读写什么。
 #[derive(Clone)]
@@ -289,6 +291,11 @@ pub struct Config {
     /// 配对、解除、换端口这类事件的一句话（不含任何口令、认领码）。
     pub events: Option<Events>,
     pub stations: Stations,
+    /// 浏览器归不归 IP 锁管（2026-11-28，使用者：「IP 锁没有随插件一起同步到浏览器，还要在浏览器上
+    /// 手动切换」）。每条 `status` / `welcome` 带上这一位（`gate`），插件照它**自己开 / 关保护**；
+    /// 归门禁时放不放行跟应用一样只看 IP 锁的判定 —— 白名单内换 IP 不再锁死等「重新放行」。
+    /// 不归门禁（`false`）时桥照旧是 0.25.16 那套严格基准，插件也回到手动开关。
+    pub follow_gate: FollowGate,
 }
 
 impl Config {
@@ -302,6 +309,12 @@ impl Config {
             monitor: true,
             events: Some(events),
             stations: Stations::Repository,
+            // 白名单是空的就不推「归门禁」：空名单什么都过不了，等于把受保护的网站永远关在门外
+            // （硬约束 4「白名单为空时不许上锁」）。读不出白名单同样不推。
+            follow_gate: Arc::new(|| {
+                crate::settings::browser_under_gate()
+                    && gate::allowlist::read().is_ok_and(|list| !list.is_empty())
+            }),
         }
     }
 }
@@ -469,6 +482,9 @@ struct Shared {
     sockets: Arc<Semaphore>,
     socket_tasks: Mutex<tokio::task::JoinSet<()>>,
     gone: Notify,
+    /// 最近一次问到的「浏览器归不归 IP 锁管」（[`Config::follow_gate`]）。`status_value` 在锁里读它，
+    /// 所以读设置文件、白名单的那一步放在锁外（[`Shared::refresh_follow`]）。
+    follow: AtomicBool,
 }
 
 struct Outcome {
@@ -554,6 +570,17 @@ impl Shared {
         }
     }
 
+    /// 重新问一次「浏览器归不归 IP 锁管」并记下来。**不许在 `inner` 锁里调**（会读设置与白名单）。
+    fn refresh_follow(&self) -> bool {
+        let follow = (self.config.follow_gate)();
+        self.follow.store(follow, Ordering::SeqCst);
+        follow
+    }
+
+    fn following(&self) -> bool {
+        self.follow.load(Ordering::SeqCst)
+    }
+
     /// 放行中的状态遇到停服、手动关门、代次变化、检测过期时锁存为失败。读一次不会变回放行。
     fn refresh(&self, p: &mut Protection) -> bool {
         if !(p.armed && p.safe) {
@@ -596,6 +623,8 @@ impl Shared {
             "baseline": p.baseline,
             "checked_at": p.checked_at,
             "ttl_ms": ALLOW_TTL.as_millis() as u64,
+            // 2026-11-28：浏览器归不归 IP 锁管。插件照它自己开 / 关保护（旧插件不认这个字段，照旧手动）。
+            "gate": self.following(),
         })
     }
 
@@ -789,6 +818,7 @@ fn launch(config: &Config, loaded: link_store::Loaded, listener: TcpListener) ->
         sockets: Arc::new(Semaphore::new(MAX_SOCKETS)),
         socket_tasks: Mutex::new(tokio::task::JoinSet::new()),
         gone: Notify::new(),
+        follow: AtomicBool::new((config.follow_gate)()),
     });
     let worker = shared.clone();
     let monitor = config.monitor;
@@ -1142,6 +1172,8 @@ async fn monitor_check(shared: &Shared) {
     };
     let now_paused = shared.config.gate.manual_paused.load(Ordering::SeqCst);
     let now_generation = shared.config.gate.generation.load(Ordering::SeqCst);
+    // 跟着 IP 锁时不按「开启时的出口」锁死：白名单内换 IP 照样放行（跟应用一样），基准跟着走。
+    let follow = shared.refresh_follow();
     let mut inner = shared.inner.lock().unwrap();
     if let Some(Ok(v)) = &verdict {
         inner.last_check = Some(check_view(v));
@@ -1162,8 +1194,9 @@ async fn monitor_check(shared: &Shared) {
                 "检测期间 IP 锁或网络设置发生变化",
             );
         } else {
+            let baseline = if follow { None } else { p.baseline.as_deref() };
             let outcome = match &verdict {
-                Some(Ok(v)) => verdict_result(v, p.baseline.as_deref()),
+                Some(Ok(v)) => verdict_result(v, baseline),
                 _ => timeout_outcome(),
             };
             p.checked_at = now_unix();
@@ -1173,6 +1206,9 @@ async fn monitor_check(shared: &Shared) {
             p.reason = outcome.reason;
             if outcome.safe {
                 p.safe = true;
+                if follow {
+                    p.baseline = p.ip.clone();
+                }
             } else {
                 p.revision = p.revision.wrapping_add(1);
                 p.safe = false;
@@ -1230,6 +1266,8 @@ async fn arm(
         shared.config.gate.generation.load(Ordering::SeqCst)
     };
     let verdict = tokio::time::timeout(PROBE_TIMEOUT, (shared.config.authority)()).await;
+    // 跟着 IP 锁时恢复不比「上次放行的出口」：判定放行就放行（2026-11-28）。
+    let follow = shared.refresh_follow();
     let mut inner = shared.inner.lock().unwrap();
     if let Ok(v) = &verdict {
         inner.last_check = Some(check_view(v));
@@ -1259,7 +1297,7 @@ async fn arm(
         return Ok(shared.status_value(conn));
     }
     let outcome = match &verdict {
-        Ok(v) => verdict_result(v, baseline.as_deref()),
+        Ok(v) => verdict_result(v, if follow { None } else { baseline.as_deref() }),
         Err(_) => timeout_outcome(),
     };
     let p = &mut conn.protection;
@@ -2068,6 +2106,8 @@ async fn handshake(shared: &Arc<Shared>, origin: &str, socket: &mut Socket) -> O
     if !shared.running.load(Ordering::SeqCst) {
         return None;
     }
+    // 连上来的第一条 status 就要带对「归不归 IP 锁管」：没有连接的时候没人刷新它（2026-11-28）。
+    let follow = shared.refresh_follow();
     let mut save_failed = None;
     let registered = {
         let mut inner = shared.inner.lock().unwrap();
@@ -2141,6 +2181,7 @@ async fn handshake(shared: &Arc<Shared>, origin: &str, socket: &mut Socket) -> O
         "pairing": pairing,
         "session": session,
         "port": shared.port,
+        "gate": follow,
     });
     if !send_json(socket, &welcome).await || !send_json(socket, &status).await {
         unregister(shared, id);
@@ -2242,6 +2283,8 @@ async fn socket_session(
                 if received.elapsed() > CLIENT_TIMEOUT {
                     break None;
                 }
+                // 面板里刚改了「浏览器也归门禁管」：最迟一个心跳（2 秒）插件就跟上（2026-11-28）。
+                shared.refresh_follow();
                 let next = {
                     let mut inner = shared.inner.lock().unwrap();
                     inner.conns.get_mut(&id).filter(|c| c.ending.is_none()).map(|conn| {

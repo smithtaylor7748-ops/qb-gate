@@ -29,6 +29,7 @@ import {
   normalizeSite,
   normalizeSites,
   offlineReason,
+  panelGate,
   proof,
   protectedSite,
   reconnectBackoff,
@@ -622,4 +623,51 @@ test("cookie capture accepts only one same-origin session and rejects ambiguous 
     ),
     "",
   );
+});
+
+test("follow the panel's IP lock (2026-11-28): gate field, no manual re-allow, no pause", () => {
+  // 面板带了 gate 才算数；旧面板不带 = 照旧手动。
+  assert.equal(panelGate({ type: "status", gate: true }), true);
+  assert.equal(panelGate({ type: "welcome", gate: false }), false);
+  assert.equal(panelGate({ type: "status" }), null);
+  assert.equal(panelGate({ type: "status", gate: "yes" }), null);
+  assert.equal(validStatus(status({ gate: true })), true);
+  assert.equal(validStatus(status()), true, "旧面板不带 gate 照样认");
+  assert.equal(validStatus(status({ gate: 1 })), false, "带了就必须是布尔");
+
+  // 跟着 IP 锁时，连旧连接遗留的 ip_changed 也自己再核，不等使用者点「重新放行」。
+  const base = { protect: true, busy: false, now: 100_000, notBefore: 0 };
+  const changed = status({ armed: true, code: "ip_changed" });
+  assert.equal(nextStep({ ...base, status: changed }).kind, "user");
+  assert.equal(nextStep({ ...base, status: changed, managed: true }).kind, "rearm");
+
+  const state = {
+    version: "0.2.1",
+    paired: true,
+    link: "connected",
+    linkReason: "",
+    protect: true,
+    managed: true,
+    allowed: false,
+    verifying: false,
+    status: changed,
+    retryInMs: 0,
+  };
+  const view = describe(state);
+  assert.notEqual(view.primary?.action, "reallow");
+  assert.deepEqual(view.secondary, [], "面板管着时不摆「暂停保护」");
+  assert.match(view.detail, /自动恢复/);
+  // 面板把浏览器移出了门禁：开关交回使用者（`managed` 已经是 false），照旧「开启保护」，并提一句面板里能改。
+  const off = describe({
+    ...state,
+    managed: false,
+    protect: false,
+    status: status(),
+  });
+  assert.equal(off.primary?.action, "enable");
+  assert.match(off.detail, /门禁范围/);
+  // 放行中也写明跟着 IP 锁。
+  const ok = describe({ ...state, allowed: true, status: allowed() });
+  assert.match(ok.detail, /白名单内/);
+  assert.deepEqual(ok.secondary, []);
 });

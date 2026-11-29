@@ -892,6 +892,7 @@ const checkup: Checkup = {
 const settings: Settings = {
   codex_outside_gate: false,
   antigravity_outside_gate: false,
+  browser_outside_gate: false,
   antigravity_hub_quota: true,
   gate_auto_rearm: true,
   gate_check_interval_secs: 5,
@@ -1476,6 +1477,11 @@ const agAccounts: AntigravityAccount[] = [
     cli_logged_in: true,
     cli_auth_state: "已登录 · 本地凭据（由 Gemini CLI 自己保管）",
     cli_unreadable: false,
+    hub_logged_in: true,
+    hub_email: "someone@example.com",
+    hub_live: true,
+    hub_unreadable: false,
+    hub_state: "Hub 现在用的就是这一条的登录",
   },
   {
     id: "ag-demo-1",
@@ -1494,6 +1500,11 @@ const agAccounts: AntigravityAccount[] = [
     cli_logged_in: false,
     cli_auth_state: "还没有 CLI 那一半",
     cli_unreadable: false,
+    hub_logged_in: true,
+    hub_email: "work@example.com",
+    hub_live: false,
+    hub_unreadable: false,
+    hub_state: "存着一份 Hub 登录：从面板用这一条起 Hub 时换上",
   },
   {
     id: "ag-demo-2",
@@ -1512,8 +1523,16 @@ const agAccounts: AntigravityAccount[] = [
     cli_logged_in: false,
     cli_auth_state: "未登录",
     cli_unreadable: false,
+    hub_logged_in: false,
+    hub_email: null,
+    hub_live: false,
+    hub_unreadable: false,
+    hub_state: "还没有 Hub 登录：从面板用这一条起 Hub，在它窗口里登",
   },
 ];
+
+/** 演示：升级前就有、认不出主人的那份 Hub 登录（`hub_slot`「未归属」）。归了 / 收起就没了。 */
+let agHubUnassigned: string | null = "old-hub@example.com";
 
 const antigravityIdentity = (): AntigravityIdentity => {
   const reset = Math.floor(Date.now() / 1000) + 3 * 3600 + 20 * 60;
@@ -1638,6 +1657,9 @@ const antigravityStatus = (): AntigravityStatus => ({
   },
   hub_identity_error: null,
   accounts: { slots: structuredClone(agAccounts) },
+  hub_owner_label: agAccounts.find((s) => s.hub_live)?.label ?? null,
+  hub_unassigned: agHubUnassigned !== null,
+  hub_unassigned_email: agHubUnassigned,
   identity_source: agAccounts.some((s) => s.active)
     ? `账户「${agAccounts.find((s) => s.active)?.label}」`
     : "默认资料目录",
@@ -5416,7 +5438,20 @@ const FIXTURES: Record<string, (args?: Record<string, unknown>) => unknown> = {
   antigravity_status: () => antigravityStatus(),
   antigravity_launch: (args) => {
     antigravityLive = { ...antigravityLive, [String(args?.product)]: true };
-    if (args?.product === "hub") antigravityUiRunning = true;
+    if (args?.product === "hub") {
+      antigravityUiRunning = true;
+      // 跟真的一样：起 Hub 时换上当前账户那份登录，「现在用的」挪到当前账户。
+      for (const s of agAccounts) {
+        s.hub_live = s.active;
+        s.hub_state = s.active
+          ? s.hub_logged_in
+            ? "Hub 现在用的就是这一条的登录"
+            : "Hub 现在归这一条，还没登录：在 Hub 窗口里登，登完记到这一条"
+          : s.hub_logged_in
+            ? "存着一份 Hub 登录：从面板用这一条起 Hub 时换上"
+            : "还没有 Hub 登录：从面板用这一条起 Hub，在它窗口里登";
+      }
+    }
     return null;
   },
   antigravity_close: (args) => {
@@ -5455,11 +5490,34 @@ const FIXTURES: Record<string, (args?: Record<string, unknown>) => unknown> = {
       cli_logged_in: false,
       cli_auth_state: "未登录",
       cli_unreadable: false,
+      hub_logged_in: false,
+      hub_email: null,
+      hub_live: false,
+      hub_unreadable: false,
+      hub_state: "还没有 Hub 登录：从面板用这一条起 Hub，在它窗口里登",
     });
     return id;
   },
   antigravity_ide_select: (args) => {
     for (const s of agAccounts) s.active = s.id === args?.id;
+    return null;
+  },
+  // Hub 那一半（2026-11-28）：「未归属」那份归到一条还没有 Hub 登录的账户 / 收起来。
+  antigravity_hub_adopt: (args) => {
+    const s = agAccounts.find((x) => x.id === args?.id);
+    if (!s || !agHubUnassigned) throw new Error("没有还没归属的 Hub 登录");
+    if (s.hub_logged_in)
+      throw new Error(
+        "这一条已经存着 Hub 登录了：归到一条还没有 Hub 登录的账户（可以先新建一条）",
+      );
+    s.hub_logged_in = true;
+    s.hub_email = agHubUnassigned;
+    s.hub_state = "存着一份 Hub 登录：从面板用这一条起 Hub 时换上";
+    agHubUnassigned = null;
+    return null;
+  },
+  antigravity_hub_discard: () => {
+    agHubUnassigned = null;
     return null;
   },
   antigravity_ide_archive: (args) => {

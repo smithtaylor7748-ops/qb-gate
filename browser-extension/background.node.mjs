@@ -89,6 +89,8 @@ function makeBridge(clock) {
     onClaim: null,
     last: null,
     silent: false,
+    /** 面板推的「浏览器归不归 IP 锁管」（2026-11-28）。`undefined` = 旧面板，不带这个字段。 */
+    gate: undefined,
     status(extra = {}) {
       return {
         type: "status",
@@ -103,6 +105,7 @@ function makeBridge(clock) {
         baseline: null,
         checked_at: Math.floor(clock.wall() / 1000),
         ttl_ms: 10_000,
+        ...(bridge.gate === undefined ? {} : { gate: bridge.gate }),
         ...extra,
       };
     },
@@ -173,6 +176,7 @@ function makeBridge(clock) {
           pairing: PAIRING,
           session: socket.session,
           port: bridge.port,
+          ...(bridge.gate === undefined ? {} : { gate: bridge.gate }),
         });
         bridge.seq += 1;
         socket.emit(bridge.remember(bridge.status()));
@@ -864,4 +868,44 @@ test("「重试连接」while the bridge is silent drops the stale connection ri
   await t.clock.advance(1_500);
   assert.notEqual(t.bridge.socket, first);
   assert.equal((await t.state()).allowed, true);
+});
+
+test("following the panel's IP lock: gate on arms by itself and refuses manual toggles; gate off hands control back", async () => {
+  // 使用者从没在插件里点过「开启保护」；面板说浏览器归 IP 锁管。
+  const t = await boot({
+    local: paired({ protect: false }),
+    before: (bridge) => (bridge.gate = true),
+  });
+  await t.clock.advance(0);
+  await settle(80);
+  assert.equal(t.store.managed, true);
+  assert.equal(t.store.protect, true, "没点任何东西，插件自己开了保护");
+  assert.ok(t.bridge.requests.some((r) => r.path === "/v2/arm"));
+  const on = await t.state();
+  assert.equal(on.managed, true);
+  assert.equal(on.allowed, true);
+  // 面板管着时手动开关被拒（下一条 status 也会改回来），说清楚去面板改。
+  const paused = await t.send({ type: "pause" });
+  assert.notEqual(paused.ok, true);
+  assert.equal(t.store.protect, true);
+
+  // 面板把浏览器移出 IP 锁：面板替它开的保护一并关掉，开关交回使用者。
+  t.bridge.gate = false;
+  t.bridge.seq += 1;
+  t.bridge.push(t.bridge.status());
+  await settle(80);
+  assert.equal(t.store.managed, false);
+  assert.equal(t.store.protect, false);
+  assert.equal(t.bridge.requests.at(-1).path, "/v2/disarm");
+  assert.equal((await t.send({ type: "enable" })).ok, true, "交回之后又能自己开");
+  assert.equal(t.store.protect, true);
+});
+
+test("an old panel that never says gate leaves the manual switch alone", async () => {
+  const t = await boot({ local: paired({ protect: false }) });
+  await t.clock.advance(0);
+  await settle(80);
+  assert.equal(t.store.protect, false);
+  assert.equal(t.store.managed, undefined);
+  assert.equal((await t.state()).managed, false);
 });

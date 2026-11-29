@@ -717,13 +717,14 @@ export function LockPanel() {
 function GateRange() {
   const settings = useResource("settings", R.settings);
   const action = useAction();
-  // 待确认的调整：改的是哪个开关、改成什么。两个开关一个弹窗，文案按 which 分。
+  // 待确认的调整：改的是哪个开关、改成什么。三个开关一个弹窗，文案按 which 分。
   const [next, setNext] = useState<{
-    which: "codex" | "antigravity";
+    which: "codex" | "antigravity" | "browser";
     on: boolean;
   } | null>(null);
   const underGate = !(settings.data?.codex_outside_gate ?? false);
   const agUnderGate = !(settings.data?.antigravity_outside_gate ?? false);
+  const browserUnderGate = !(settings.data?.browser_outside_gate ?? false);
   return (
     <Card as="h3" title="门禁范围" className="mb-3">
       <label className="qb-setting-row">
@@ -760,6 +761,24 @@ function GateRange() {
           }
         />
       </label>
+      {/* 2026-11-28 使用者：「IP 锁没有随插件一起同步到浏览器，还要在浏览器上手动切换」。
+          开着时面板把这一位推给已配对的浏览器助手，插件自己开保护、不用在浏览器里点。 */}
+      <label className="qb-setting-row">
+        <span>
+          <strong>浏览器（浏览器助手）也归门禁管</strong>
+          <small>
+            默认开启。已配对的浏览器自动开启保护，不用在浏览器里点：受保护的网站（默认
+            Claude 官方网站）跟应用用同一个 IP 锁判定 ——
+            出口在白名单内就能打开，换到白名单外、查不到或手动关门就拦下。白名单是空的时候不拦。
+          </small>
+        </span>
+        <input
+          type="checkbox"
+          checked={browserUnderGate}
+          disabled={!settings.data || !!action.pending}
+          onChange={(e) => setNext({ which: "browser", on: e.target.checked })}
+        />
+      </label>
       <Modal
         open={next !== null}
         onClose={() => setNext(null)}
@@ -776,10 +795,15 @@ function GateRange() {
                       api.settingsSave(
                         next.which === "codex"
                           ? { ...settings.data!, codex_outside_gate: !next.on }
-                          : {
-                              ...settings.data!,
-                              antigravity_outside_gate: !next.on,
-                            },
+                          : next.which === "browser"
+                            ? {
+                                ...settings.data!,
+                                browser_outside_gate: !next.on,
+                              }
+                            : {
+                                ...settings.data!,
+                                antigravity_outside_gate: !next.on,
+                              },
                       ),
                     "门禁范围已更新",
                   )
@@ -793,13 +817,17 @@ function GateRange() {
         }
       >
         <p>
-          {next?.which === "antigravity"
+          {next?.which === "browser"
             ? next.on
-              ? "之后反重力 Hub / IDE 起之前先验出口 IP，起来之后归看门狗管，检查未通过会被关闭；它们的主程序与语言服务器一并上执行锁。"
-              : "之后反重力独立启动：不验 IP、不受看门狗管，并解除它们身上已知的执行锁。Claude 与 GPT 那两侧不受影响。"
-            : next?.on
-              ? "之后 GPT 桌面端起之前先验出口 IP，起来之后归看门狗管，检查未通过会被关闭；codex.exe 一并上执行锁。"
-              : "之后 GPT 桌面端独立启动：不验 IP、不受看门狗管，并解除已知 codex.exe 上的执行锁。Claude 那一侧不受影响。"}
+              ? "之后已配对的浏览器助手自动开启保护（2 秒内跟上，不用在浏览器里点）：受保护的网站只在 IP 锁放行时能打开，出口换到白名单外、查不到、手动关门或面板没开都会拦下。白名单内换出口照样放行。"
+              : "之后面板不再替浏览器开保护：插件把面板替它开着的保护关掉，开关交回插件（在插件里自己开，就是原来那套出口一变就拦、点「重新放行」才放的严格档）。应用那一侧不受影响。"
+            : next?.which === "antigravity"
+              ? next.on
+                ? "之后反重力 Hub / IDE 起之前先验出口 IP，起来之后归看门狗管，检查未通过会被关闭；它们的主程序与语言服务器一并上执行锁。"
+                : "之后反重力独立启动：不验 IP、不受看门狗管，并解除它们身上已知的执行锁。Claude 与 GPT 那两侧不受影响。"
+              : next?.on
+                ? "之后 GPT 桌面端起之前先验出口 IP，起来之后归看门狗管，检查未通过会被关闭；codex.exe 一并上执行锁。"
+                : "之后 GPT 桌面端独立启动：不验 IP、不受看门狗管，并解除已知 codex.exe 上的执行锁。Claude 那一侧不受影响。"}
         </p>
         {action.error && (
           <p className="notice notice--danger">{action.error}</p>

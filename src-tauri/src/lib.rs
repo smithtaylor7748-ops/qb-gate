@@ -433,6 +433,8 @@ pub fn run() {
             commands::antigravity::antigravity_ide_select,
             commands::antigravity::antigravity_ide_archive,
             commands::antigravity::antigravity_account_attach,
+            commands::antigravity::antigravity_hub_adopt,
+            commands::antigravity::antigravity_hub_discard,
             commands::antigravity::antigravity_usage,
             commands::antigravity::antigravity_hub_quota,
             commands::antigravity::antigravity_account_quota,

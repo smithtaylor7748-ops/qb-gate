@@ -51,6 +51,17 @@ pub struct Settings {
     /// 只锁一个就是给另一个留门。读的一侧是 [`antigravity_under_gate()`]。
     pub antigravity_outside_gate: bool,
 
+    /// 已配对的浏览器（浏览器助手插件）要不要**退出** IP 门禁（2026-11-28）。
+    ///
+    /// **默认 false = 归门禁管**，同 GPT / 反重力的反义存法。使用者原话：「IP 锁没有随插件一起同步到
+    /// 浏览器，还要在浏览器上手动切换。」归门禁的含义：面板把这一位推给插件（`browser_link` 的
+    /// `status.gate`），插件**自己开启保护**、不用在浏览器里点；放不放行跟应用一样只看 IP 锁的判定
+    /// （白名单内换 IP 不再拦，换到白名单外 / 查不到 / 手动关门才拦）。退出门禁 = 开关交回插件
+    /// （0.25.16 那套手动、出口一变就拦的严格档），面板替它开着的保护一并关掉。
+    /// 白名单是空的时候不推「归门禁」（硬约束 4：空名单上锁会把人关在门外）。
+    /// 读的一侧是 [`browser_under_gate()`]。
+    pub browser_outside_gate: bool,
+
     /// 反重力的联网额度要不要问（0.32.0 起；2026-09-23 从「只管 Hub」扩成「Hub + 账户槽位」）。
     ///
     /// **默认 true。** 字段名没改，是为了已经写进 `settings.json` 的旧值照样生效。
@@ -213,6 +224,7 @@ impl Default for Settings {
         Self {
             codex_outside_gate: false,
             antigravity_outside_gate: false,
+            browser_outside_gate: false,
             antigravity_hub_quota: true,
             gate_auto_rearm: true,
             gate_check_interval_secs: DEFAULT_GATE_CHECK_INTERVAL_SECS,
@@ -375,6 +387,11 @@ pub fn antigravity_under_gate() -> bool {
     !load().antigravity_outside_gate
 }
 
+/// 已配对的浏览器（浏览器助手）归不归门禁管（2026-11-28）。默认归；反义存法同上。
+pub fn browser_under_gate() -> bool {
+    !load().browser_outside_gate
+}
+
 /// 反重力的联网额度（Hub + 账户槽位）要不要问。默认开，见字段说明。
 pub fn antigravity_hub_quota() -> bool {
     load().antigravity_hub_quota
@@ -480,6 +497,17 @@ mod tests {
             !s.codex_outside_gate,
             "旧配置文件里没有这个字段，不能默成退出门禁"
         );
+    }
+
+    /// 浏览器助手默认跟着 IP 锁（2026-11-28 使用者：「还要在浏览器上手动切换」）。
+    /// 之前的文件没有这个键，升上来必须落到「归门禁」。
+    #[test]
+    fn browser_gate_defaults_to_on() {
+        assert!(!Settings::default().browser_outside_gate);
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!s.browser_outside_gate);
+        let s: Settings = serde_json::from_str(r#"{"browser_outside_gate":true}"#).unwrap();
+        assert!(s.browser_outside_gate);
     }
 
     /// 反重力默认归门禁管（使用者 2026-09-20 定的：「也被 IP 锁保护」）。

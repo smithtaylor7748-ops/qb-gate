@@ -79,6 +79,13 @@ export const antigravityApi = {
   accountAttach: (into: string, from: string) =>
     call<void>("antigravity_account_attach", { into, from }),
   /**
+   * 「未归属」的那份 Hub 登录（升级前就有、认不出主人）归到 `id` 这条账户（2026-11-28）。
+   * 那一条已经存着 Hub 登录时后端拒绝。
+   */
+  hubAdopt: (id: string) => call<void>("antigravity_hub_adopt", { id }),
+  /** 不要「未归属」那份了（本机留一份上一份），界面不再提示。 */
+  hubDiscard: () => call<void>("antigravity_hub_discard"),
+  /**
    * 本机用量：扫语言服务器的对话记录库。`days`：1 今天 / 7 / 30 / 0 全部。
    * 零网络；「缓存省下」按 Claude 用量卡同一份价目算。
    */

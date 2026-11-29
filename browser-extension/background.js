@@ -27,6 +27,7 @@ import {
   nextStep,
   normalizeSites,
   offlineReason,
+  panelGate,
   proof,
   protectedSite,
   randomHex,
@@ -59,9 +60,11 @@ const clocks = () => [performance.now(), Date.now()];
 
 // ---- 落盘的（chrome.storage.local）
 let pairing = null; // {id, token, port}
-let protect = false; // 使用者点了「开启保护」
+let protect = false; // 使用者点了「开启保护」（面板管着时 = 面板说的）
 let baseline = null; // 上次放行时的出口
 let sites = [...DEFAULT_SITES];
+// 2026-11-28：面板替使用者决定开不开保护（浏览器归 IP 锁管，桥的 `gate`）。落盘：面板没开时也照旧拦。
+let managed = false;
 
 // ---- 只在这一次后台里的
 let conn = null; // 当前这一条保护通道
@@ -501,12 +504,16 @@ async function onSocketMessage(c, data) {
       if (c.ws.readyState === WebSocket.OPEN)
         c.ws.send(JSON.stringify({ type: "ping" }));
     }, PING_MS);
+    await followPanel(c, panelGate(message));
     await onStateChange();
     return;
   }
   switch (message.type) {
     case "status":
-      if (tracker.accept(message, ...clocks())) await onStatus();
+      if (tracker.accept(message, ...clocks())) {
+        await followPanel(c, panelGate(message));
+        await onStatus();
+      }
       return;
     case "offline":
       return closeConnection(c, offlineReason(message));
@@ -578,6 +585,7 @@ function drive() {
     busy: armBusy,
     now: Date.now(),
     notBefore,
+    managed,
   });
   if (step.kind === "wait" && step.at)
     armTimer = setTimeout(drive, Math.max(0, step.at - Date.now()));
@@ -706,13 +714,56 @@ async function forgetPairing(reason = "") {
   reconnectTimer = null;
   pairing = null;
   await chrome.storage.local.remove("pairing");
+  // 配对没了就没有面板替使用者做主了：开关交回使用者（不然开着的保护连「暂停」都点不了）。
+  managed = false;
+  await chrome.storage.local.set({ managed: false });
   setLink("unpaired", reason);
   await onStateChange();
+}
+
+// ------------------------------------------------------------------ 面板替使用者开关（2026-11-28）
+
+const MANAGED_HINT =
+  "保护跟着 QB Gate 的 IP 锁：到面板「IP 锁 → 门禁范围」里改「浏览器也归门禁管」。";
+
+/**
+ * 面板说了浏览器归不归 IP 锁管（`welcome` / `status` 的 `gate`）。只有认证过的这条连接的话才算数。
+ *
+ * - `true`：面板管 —— 保护自己开着，不用在浏览器里点；放不放行跟应用一样只看 IP 锁的判定。
+ * - `false`：浏览器移出了 IP 锁 —— 开关交回使用者（0.25.16 那套手动、出口一变就拦）；
+ *   是面板替你开着的保护就一并关掉，你自己开的不动。
+ * - `null`（旧面板没说）：什么都不动。
+ */
+async function followPanel(c, gate) {
+  if (gate === null || c !== conn) return;
+  const wasManaged = managed;
+  const wasProtect = protect;
+  if (gate) {
+    managed = true;
+    if (!protect) {
+      protect = true;
+      baseline = null; // 跟着 IP 锁时放不放行只看 IP 锁的判定，不认旧的基准
+      armAttempt = 0;
+      notBefore = 0;
+    }
+  } else {
+    managed = false;
+    if (wasManaged && protect) {
+      protect = false;
+      baseline = null;
+    }
+  }
+  if (managed === wasManaged && protect === wasProtect) return;
+  await chrome.storage.local.set({ managed, protect, baseline });
+  // 面板刚把浏览器移出门禁：桥那边开着的那份撤掉（规则由 onStateChange 撤）。
+  if (wasProtect && !protect && conn?.phase === "ready")
+    await call(conn, "/v2/disarm", {}).catch(() => {});
 }
 
 // ------------------------------------------------------------------ 使用者的操作
 
 async function enable() {
+  if (managed) throw new CompanionError(MANAGED_HINT);
   protect = true;
   baseline = null; // 开启 = 认可这一次 QB Gate 放行的出口
   armAttempt = 0;
@@ -726,6 +777,7 @@ async function enable() {
 }
 
 async function pause() {
+  if (managed) throw new CompanionError(MANAGED_HINT);
   protect = false;
   baseline = null;
   await chrome.storage.local.set({ protect: false, baseline: null });
@@ -802,6 +854,7 @@ function publicState() {
     link,
     linkReason,
     protect,
+    managed,
     allowed,
     verifying:
       protect &&
@@ -977,10 +1030,12 @@ const ready = (async () => {
     "protect",
     "baseline",
     "sites",
+    "managed",
   ]);
   pairing = validPairing(local.pairing) ? local.pairing : null;
   protect = local.protect === true;
   baseline = typeof local.baseline === "string" ? local.baseline : null;
+  managed = local.managed === true;
   try {
     sites = Array.isArray(local.sites)
       ? normalizeSites(local.sites)

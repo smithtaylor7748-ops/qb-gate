@@ -1545,9 +1545,10 @@ pub async fn launch(
         }
         (e.config_dir, env, e.revision)
     } else if client.is_antigravity() {
-        // 反重力（0.26.0）：官方身份、**单一身份** —— 令牌在 Windows 凭据管理器里（按用户全局），
-        // 目录隔离隔不开，所以没有槽位、也不传任何配置目录变量：起的就是使用者本机那份。
-        // `config_dir` 只记语言服务器的数据目录，给界面看，面板一个字不改。
+        // 反重力（0.26.0）：Hub 的令牌在 Windows 凭据管理器里（按用户全局），目录隔离隔不开，
+        // 所以不传任何配置目录变量；2026-11-28 起改成起之前把激活槽位那份登录**换**进凭据管理器
+        // （`usecase::antigravity_ops::launch` 在调这里之前先关干净、做 `prepare_hub_login`；
+        // 这里不回头调 usecase —— 模块环护栏钉着）。`config_dir` 只记语言服务器的数据目录，给界面看。
         //
         // ⛔ 它是 Electron 单实例 + 托盘后台运行：在跑就再起一遍，新起的只会把旧窗口拉到前面，
         // 进程不归面板托管、租约挂不上 —— 跟桌面端中转那条一样，先替使用者关干净。
@@ -1558,7 +1559,6 @@ pub async fn launch(
         // 登录令牌在那个目录的 `state.vscdb` 里，探针 2026-09-21 核过是干净的一份）。
         // 目录经 env 带给 `sessions::desktop_arguments`，那是「按 client 给参数」的唯一一处。
         // 没有激活槽位 → 起默认那份（使用者原来的 `%APPDATA%\Antigravity IDE`），一个字不动。
-        // Hub 照旧单一身份：它的令牌在凭据管理器里，目录隔不开。
         let mut env = Vec::new();
         let mut config_dir = product.data_dir(&home).display().to_string();
         if client == Client::AntigravityIde {

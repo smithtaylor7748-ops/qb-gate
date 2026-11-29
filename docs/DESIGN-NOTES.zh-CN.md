@@ -2,6 +2,46 @@
 
 # 实现笔记
 
+## 2026-11-28（未发布）：反重力 Hub 的登录按账户「换」；浏览器助手跟着 IP 锁
+
+### 一、Hub 的登录为什么是「换」出来的（`qb-accounts::antigravity::hub_slot`）
+
+使用者：「我明明新建了账户槽位，但启动反重力后显示的还是以前的账户，退出账户重新登陆后，以前的账户也随着一起切换，没有保留账户凭据。」
+Hub（反重力 2.x）的语言服务器用 go-keyring 把登录存在 Windows 凭据管理器的**一条**通用凭据里（目标 `gemini:antigravity`，用户 `antigravity`，
+blob 是一段 JSON：`token{access_token, refresh_token, token_type, expiry}`、`auth_method`、`id_token`），凭据管理器不可用时退回读
+`~\.gemini\jetski-standalone-oauth-token`。这一条按 Windows 用户全局：0.32.0 起的账户槽位只换 IDE 的 `--user-data-dir`、Gemini CLI 的
+`GEMINI_CLI_HOME`，Hub 一直只有这一份 —— 新槽位里看到旧账户，在里面重登就把唯一那份换掉了。
+
+目录隔不开，只能**换**。Cockpit Tools 的切号也是这一类（写系统凭据 + 同步回退文件 + 重启 Hub）；我们只核了这几条行为事实，代码自己写
+（它是 CC BY-NC-SA 4.0）。跟它不同的地方：我们不跑登录、不自己当 OAuth 客户端换令牌 —— 登录都在 Hub 自己的窗口里做，面板只把 blob 原样存、原样换回去。
+
+- **存在哪**：每条槽位 `<槽位根>\<id>\hub-login.dpapi`（`secret::seal`），换成别的账户时上一份留在 `hub-login.prev.dpapi`；
+  认不出主人的那份在 `<槽位根>\hub-unassigned.dpapi`；`index.json` 的 `hub_owner` 记凭据管理器里那份此刻记在谁名下。
+- **什么时候换**：只在「从面板起 Hub」那一条路上、`close_antigravity_for_launch` 关干净之后（`workspace::launch` → `prepare_hub_login`）。
+  Hub 开着时它的语言服务器内存里拿着令牌、换新时会写回去，盖掉刚换进去的那份。切换激活槽位（`ide_select`）、关 Hub 时只「存」不「换」。
+- **先存后换**：凭据管理器里那份先存回 `hub_owner`（Hub 自己换新的令牌、使用者在 Hub 里换的账户、退出登录，都在这一步记下）；
+  再写入激活槽位那份，没有就删掉凭据管理器那条（Hub 打开就是登录页）。删 / 换之前核实现在那份已经一字不差地存在某个文件里（`persisted`），否则报错不起。
+- **升级**：之前那份没有主人。⛔ 不塞给激活槽位（那正是使用者遇到的问题）：一字不差 → 邮箱恰好对上一条（IDE 那一半写下的邮箱或它存的 Hub 登录）→
+  只有一条槽位 → 都不是就另存「未归属」，界面上给「归到当前账户」「不要这份」。
+- **界面**：`account::list` 只读槽位文件（单测不碰凭据管理器）；凭据管理器里那份此刻是谁由编排层叠到 `hub_live` 那一行上（`with_live_hub`），
+  这样使用者刚在 Hub 窗口里登完，行上就是「Hub 已登录」，不用等下次起 Hub。
+- **合规**：换号只在使用者点「起 Hub」时发生、选的是哪条就是哪条，没有定时器、不看额度；任何时候 Hub 只用一个账户。
+
+### 二、浏览器助手跟着 IP 锁（设置 `browser_outside_gate`，协议 2 加一个字段）
+
+使用者：「IP 锁没有随插件一起同步到浏览器，还要在浏览器上手动切换。」0.25.16 的插件保护默认关、要在插件里点「开启保护」，
+出口一变（含白名单内换 IP）就锁死等「重新放行」—— 比面板对应用的 IP 锁还严：看门狗只在出口**不在白名单**时收。
+
+- 面板「IP 锁 → 门禁范围」加「浏览器也归门禁管」（反义存法同 GPT / 反重力，默认归）。`browser_link::Config::follow_gate` 读它，
+  **外加白名单不空**（硬约束 4）。桥在 `Shared.follow` 里缓存这一位（读设置文件、白名单的那一步在锁外：连上来那一刻、每个心跳、每次复查与开启前）。
+- **线协议**：`welcome` 与每条 `status` 多一个 `"gate": true|false`。旧插件（0.2.0）不校验多出来的字段，照旧手动；新插件（0.2.1）见到
+  `gate` 才算面板在管，见不到（旧面板）什么都不动。
+- **跟着时的判定**：复查与开启都不拿基准比（`verdict_result(v, None)`），判定放行就放行、基准跟着走；不放行的原因是 IP 锁的判定本身
+  （`ip_not_allowed` / `ip_unknown` / `manual_paused`……），插件按原来的退避自己再核。连旧连接遗留的 `ip_changed` 也按 rearm 再核，不等使用者。
+- **插件**：`gate: true` → `managed`、自己 `protect = true`、拒绝手动「开启 / 暂停」（下一条 status 也会改回来）；`gate: false` → 开关交回使用者，
+  是面板替它开的保护一并关掉、使用者自己开的不动。`managed` 落盘：面板没开时照旧拦（跟应用被执行锁锁着一样）；面板里解除配对就交回开关。
+- 不归门禁时桥仍是 0.25.16 那套严格基准，严格档留给想要它的人。
+
 ## 2026-11-14（未发布）：浏览器助手连接协议（协议 2）—— 配一次长期有效、多个浏览器同时连、按站点放行
 
 **插件那一侧只照这一节写。** 实现在 `crates/qb-app/src/browser_link/`（`mod.rs` 桥本体，`link_auth.rs` 证明，`link_store.rs` 落盘，`page/` 认领页面），
@@ -103,9 +143,11 @@
 桥   → {"type":"challenge","protocol":2,"nonce":<n2>,"proof":HMAC(T,"server",n1,n2)}
 插件：验 proof；不对 = 这个端口上不是认得这条配对的面板 → 断开，当作「面板没在运行」
 插件 → {"type":"authenticate","proof":HMAC(T,"client",n1,n2)}
-桥   → {"type":"welcome","protocol":2,"connection":编号,"pairing":P,"session":<会话口令>,"port":端口}
+桥   → {"type":"welcome","protocol":2,"connection":编号,"pairing":P,"session":<会话口令>,"port":端口,"gate":true|false}
 桥   → {"type":"status", …}（第七节）
 ```
+
+（`gate` 是 2026-11-28 加的：浏览器归不归面板的 IP 锁管，见本文件顶上那一节。旧桥不带；插件见不到它就什么都不动。）
 
 被拒是 `{"type":"rejected","code":…,"reason":…}` 然后断开：`unknown_pairing`（没有这条配对、或配对属于别的扩展 ID）、`bad_proof`、`protocol_mismatch`（`protocol` 不是 2）。
 ⚠ `unknown_pairing` 这句话**没有经过证明**（桥不认得口令就没法证明）：插件不能凭它删掉本地配对，只能显示「请在面板点连接浏览器」并继续拦截；
@@ -130,10 +172,12 @@
 
 ```json
 {"type":"status","protocol":2,"seq":7,"allow":true,"code":"allowed","reason":"出口 IP 已核实，可以放行",
- "armed":true,"checking":false,"ip":"203.0.113.10","baseline":"203.0.113.10","checked_at":1731500000,"ttl_ms":10000}
+ "armed":true,"checking":false,"ip":"203.0.113.10","baseline":"203.0.113.10","checked_at":1731500000,"ttl_ms":10000,"gate":true}
 ```
 
 - **插件只认 `allow`。** `allow: true` 只在「开着保护、核实过、出口等于基准、代次没变、没被手动关、检测不超过 20 秒、联动在运行」全部成立时出现。
+  `gate: true`（浏览器归 IP 锁管，2026-11-28）时「出口等于基准」这一条不要：判定放行就放行，基准跟着现在的出口走；插件据此自己开保护、
+  不摆手动开关，连遗留的 `ip_changed` 也按 rearm 自己再核。`gate: false` 时开关在使用者手里，规则同下。
 - `ttl_ms`：拿到一条 `allow: true` 之后，`ttl_ms` 毫秒内没再收到新状态就自己当成拦截（心跳每 2 秒一次，正常不会过期）。
 - `seq`：每条连接单调递增。HTTP 回包里也带它，插件只采用最大的那一个，晚到的回包不覆盖新的推送。
 - `code`（`ProtectionCode`）：`not_armed` · `checking` · `allowed` · `ip_changed` · `ip_unknown` · `ip_not_allowed` · `country_not_allowed` · `country_unknown` ·

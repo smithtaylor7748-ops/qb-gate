@@ -80,6 +80,18 @@ pub struct AntigravityAccount {
     pub cli_auth_state: String,
     /// CLI 那一半的凭据文件读不出来（不是「没有」）。同 `ide_unreadable`。
     pub cli_unreadable: bool,
+
+    // ---- Hub 那一半（2026-11-28） ----
+    /// 这条槽位存着一份 Hub 登录（[`super::hub_slot`]），或者 Hub 此刻用的就是它、而且登着。
+    pub hub_logged_in: bool,
+    /// 那份 Hub 登录的邮箱（从 `id_token` 的载荷本机解出来，零网络）。读不出来就是 `None`。
+    pub hub_email: Option<String>,
+    /// 凭据管理器里现在那份 Hub 登录记在这一条名下（上一次从面板起 Hub 用的就是它）。
+    pub hub_live: bool,
+    /// 存着的那份解不开（不是这个 Windows 用户 / 这台机器存的）。**不是「没登录」**。
+    pub hub_unreadable: bool,
+    /// 一句人话。
+    pub hub_state: String,
 }
 
 #[derive(Debug, Default, Clone, Serialize, TS)]
@@ -89,9 +101,16 @@ pub struct AntigravityAccounts {
 }
 
 #[derive(Default, Serialize, Deserialize)]
-struct Index {
-    slots: Vec<Entry>,
-    active: Option<String>,
+pub(super) struct Index {
+    pub(super) slots: Vec<Entry>,
+    pub(super) active: Option<String>,
+    /// 凭据管理器里那条 Hub 登录（`gemini:antigravity`）此刻记在哪条槽位名下（2026-11-28）。
+    ///
+    /// 面板上一次起 Hub 时换进去的是谁的、或者谁在 Hub 里登了新账户，就是谁。下一次起 Hub 之前
+    /// 先把凭据管理器里那份存回这一条（[`super::hub_slot`]），再换上激活槽位的。`None` = 还没有
+    /// 归过（升级之前就有的那份登录，见 `hub_slot` 模块头「升级」一节）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) hub_owner: Option<String>,
     /// 使用者移除过的、从 0.30.0 老索引迁上来的目录（2026-09-25）。
     ///
     /// [`archive`] 对迁上来的那种只删索引项（目录在老位置，面板没资格动），而 [`migrate`] 每次启动都跑、
@@ -115,16 +134,16 @@ struct ArchivedEntry {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Entry {
-    id: String,
-    label: String,
+pub(super) struct Entry {
+    pub(super) id: String,
+    pub(super) label: String,
     /// IDE 的用户数据目录。新建的槽位在 `<root>\<id>\ide-user-data`；
     /// 从老索引迁上来的**指向老位置**，见模块头。
     #[serde(default)]
-    ide_dir: Option<PathBuf>,
+    pub(super) ide_dir: Option<PathBuf>,
     /// Gemini CLI 的 `GEMINI_CLI_HOME`。同上。
     #[serde(default)]
-    cli_dir: Option<PathBuf>,
+    pub(super) cli_dir: Option<PathBuf>,
 }
 
 pub fn root() -> PathBuf {
@@ -140,14 +159,14 @@ pub fn cli_dir_of(slot_dir: &Path) -> PathBuf {
     slot_dir.join("cli-home")
 }
 
-fn load(root: &Path) -> Result<Index> {
+pub(super) fn load(root: &Path) -> Result<Index> {
     match config_io::read_optional(&root.join("index.json"))? {
         Some(bytes) => Ok(serde_json::from_slice(&bytes)?),
         None => Ok(Index::default()),
     }
 }
 
-fn save(root: &Path, index: &Index) -> Result<()> {
+pub(super) fn save(root: &Path, index: &Index) -> Result<()> {
     config_io::ensure_plain_path(root)?;
     std::fs::create_dir_all(root)?;
     config_io::replace(
@@ -156,7 +175,7 @@ fn save(root: &Path, index: &Index) -> Result<()> {
     )
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
@@ -174,8 +193,14 @@ fn entry_of(index: &Index, id: &str) -> Result<Entry> {
 
 // ------------------------------------------------------------------ 读
 
-fn describe(e: &Entry, active: bool) -> AntigravityAccount {
+fn describe(root: &Path, e: &Entry, active: bool, hub_owner: Option<&str>) -> AntigravityAccount {
+    let hub = super::hub_file::half_of(root, &e.id, hub_owner == Some(e.id.as_str()));
     let mut out = AntigravityAccount {
+        hub_logged_in: hub.logged_in,
+        hub_email: hub.email,
+        hub_live: hub.live,
+        hub_unreadable: hub.unreadable,
+        hub_state: hub.state,
         id: e.id.clone(),
         label: e.label.clone(),
         active,
@@ -229,11 +254,12 @@ fn describe(e: &Entry, active: bool) -> AntigravityAccount {
 pub fn list(root: &Path) -> Result<AntigravityAccounts> {
     let index = load(root)?;
     let active = index.active.as_deref();
+    let owner = index.hub_owner.as_deref();
     Ok(AntigravityAccounts {
         slots: index
             .slots
             .iter()
-            .map(|e| describe(e, active == Some(e.id.as_str())))
+            .map(|e| describe(root, e, active == Some(e.id.as_str()), owner))
             .collect(),
     })
 }
@@ -426,14 +452,39 @@ pub fn attach(root: &Path, into: &str, from: &str) -> Result<()> {
             "两条都有 Gemini CLI 那一半，并不了：先移除其中一条再并".into(),
         ));
     }
+    // Hub 那一半（2026-11-28）：两边都存着就不并，同上两半。`from` 那份要跟着挪到 `into` 的目录里 ——
+    // 并完 `from` 就不在清单里了，留在它目录里的那份没人认得。
+    let (hub_into, hub_from) = (
+        super::hub_file::slot_file(root, into),
+        super::hub_file::slot_file(root, from),
+    );
+    if hub_into.is_file() && hub_from.is_file() {
+        return Err(GateError::Other(
+            "两条都存着 Hub 登录，并不了：先移除其中一条再并".into(),
+        ));
+    }
+    let moved_hub = hub_from.is_file();
+    if moved_hub {
+        super::hub_file::move_file(&hub_from, &hub_into)?;
+    }
     for s in index.slots.iter_mut() {
         if s.id == into {
             s.ide_dir = s.ide_dir.clone().or_else(|| source.ide_dir.clone());
             s.cli_dir = s.cli_dir.clone().or_else(|| source.cli_dir.clone());
         }
     }
+    if index.hub_owner.as_deref() == Some(from) {
+        index.hub_owner = Some(into.to_string());
+    }
     index.slots.retain(|s| s.id != from);
-    save(root, &index)
+    if let Err(e) = save(root, &index) {
+        // 索引没写成就当这次没并：挪过去的那份挪回来。
+        if moved_hub {
+            let _ = super::hub_file::move_file(&hub_into, &hub_from);
+        }
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// 从清单里移除。激活中的不许移。
@@ -716,6 +767,7 @@ mod tests {
                 })
                 .collect(),
             active: None,
+            hub_owner: None,
             retired: Vec::new(),
             pending_archive: Vec::new(),
             archived: Vec::new(),
@@ -817,10 +869,13 @@ mod tests {
             ide_dir: None,
             cli_dir: None,
         };
-        let a = describe(&e, false);
+        let root = std::env::temp_dir().join(format!("qb-ag-describe-{}", config_io::id()));
+        let a = describe(&root, &e, false, None);
         assert_eq!(a.ide_auth_state, "还没有 IDE 那一半");
         assert_eq!(a.cli_auth_state, "还没有 CLI 那一半");
         assert!(!a.ide_logged_in && !a.cli_logged_in);
+        // Hub 那一半（2026-11-28）：没存过就是「还没有 Hub 登录」，不是读不出来。
+        assert!(!a.hub_logged_in && !a.hub_unreadable && !a.hub_live);
         assert!(a.quota.is_empty());
         assert_eq!(a.identity_error, None);
     }

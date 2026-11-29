@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "QB Gate 浏览器助手",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "minimum_chrome_version": "116",
   "description": "联动 QB Gate：出口 IP 没核实时拦下受保护的网站（默认 Claude 官方网站），其他网站不受影响。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAz0Pu+gxeKIJaQM9bb9G4jsIrEI1ukRDzfBjOoaM6Mz4RHDlGDmy9UeQl71/qOt65EpKN3hFDCP5qVDdGn8V3laodIcKNXhmeDj1aL/aCa4VzR023dAZAcfs/i8eQjUWhTUHkNdWqSAzt7SoT4mo89PKwT7M3Y2s1XE75KGEhwTnDPVQoQ6hcgl1TKkPVPq0ObrItGsbXRRw7fl+FZtKmnm+WkGi3y9W15VJgB7/SjrPt2zJDWqpCvjOymjMxYyf1Qw+vXkq/v2io0v+B0WvGBe+KdREoWZyfDmP70ylDXD9lL6op+v/TRe8iEPMcD1VqZ+3ezNqx++Wv7xJhGpLkFwIDAQAB",

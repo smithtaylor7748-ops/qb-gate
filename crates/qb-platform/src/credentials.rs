@@ -29,6 +29,14 @@
 //! 2. **不进日志、不进事件、不进审计**。审计只写「问了一次 Hub 的账户」，不写内容。
 //! 3. **非 Windows 一律返回「没有」**，本项目只发 Windows 版；这条分支是为了
 //!    `cargo test` 在别的平台上跑得起来。
+//!
+//! # 写和删（2026-11-28，使用者要反重力 Hub 也能按槽位多账户）
+//!
+//! [`write_generic`] / [`delete_generic`] 只有一个调用方：
+//! `qb-accounts::antigravity::hub_slot`（起 Hub 之前把当前槽位存着的那份登录换进来，
+//! 槽位还没有登录就把这一条删掉，让 Hub 打开就是登录页）。blob 原样进出，**不解析令牌**；
+//! 换之前现在那份已经按槽位加密存好了，见那个模块头。单测一律走那边的假存储，
+//! 不许对真的凭据管理器写东西（`CLAUDE.md`「单测不许碰真实的运行期状态」）。
 
 use crate::error::Result;
 
@@ -89,6 +97,86 @@ pub fn read_generic(target: &str) -> Result<Option<Secret>> {
 #[cfg(not(windows))]
 pub fn read_generic(_target: &str) -> Result<Option<Secret>> {
     Ok(None)
+}
+
+/// Windows 对一条通用凭据 blob 的上限（`CRED_MAX_CREDENTIAL_BLOB_SIZE` = 5 × 512 字节）。
+pub const MAX_BLOB: usize = 5 * 512;
+
+/// 写一条通用凭据（有就覆盖）。`user_name` 是凭据上那个「用户」栏，持久化范围是本机
+/// （`CRED_PERSIST_LOCAL_MACHINE`，跟反重力自己写的那条一样，`cmdkey /list` 里是
+/// 「Local machine persistence」）。
+///
+/// ⛔ 调用方只有一处，见模块头。
+#[cfg(windows)]
+pub fn write_generic(target: &str, user_name: &str, blob: &[u8]) -> Result<()> {
+    use windows::core::PWSTR;
+    use windows::Win32::Security::Credentials::{
+        CredWriteW, CREDENTIALW, CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
+    };
+    if blob.is_empty() {
+        return Err(crate::error::GateError::Other(format!(
+            "不往凭据管理器写空的凭据（{target}）"
+        )));
+    }
+    if blob.len() > MAX_BLOB {
+        return Err(crate::error::GateError::Other(format!(
+            "这份凭据有 {} 字节，超过 Windows 凭据管理器的上限 {MAX_BLOB} 字节（{target}）",
+            blob.len()
+        )));
+    }
+    let mut target_w: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut user_w: Vec<u16> = user_name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut bytes = blob.to_vec();
+    let credential = CREDENTIALW {
+        Flags: CRED_FLAGS(0),
+        Type: CRED_TYPE_GENERIC,
+        TargetName: PWSTR(target_w.as_mut_ptr()),
+        Comment: PWSTR::null(),
+        CredentialBlobSize: bytes.len() as u32,
+        CredentialBlob: bytes.as_mut_ptr(),
+        Persist: CRED_PERSIST_LOCAL_MACHINE,
+        UserName: PWSTR(user_w.as_mut_ptr()),
+        ..Default::default()
+    };
+    // SAFETY: 结构体里的指针都指向这个函数里活着的缓冲区，CredWriteW 返回前只读它们。
+    let result = unsafe { CredWriteW(&credential, 0) };
+    // 临时拷贝里也是令牌：用完抹零。
+    for b in bytes.iter_mut() {
+        // SAFETY: `b` 是 `bytes` 里一个有效的可变引用。
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    result.map_err(|e| crate::error::GateError::Other(format!("写凭据管理器失败（{target}）：{e}")))
+}
+
+#[cfg(not(windows))]
+pub fn write_generic(target: &str, _user_name: &str, _blob: &[u8]) -> Result<()> {
+    Err(crate::error::GateError::Other(format!(
+        "这个平台没有 Windows 凭据管理器（{target}）"
+    )))
+}
+
+/// 删一条通用凭据。删掉了回 `true`；本来就没有回 `false`（「没有」不是错误）。
+///
+/// ⛔ 调用方只有一处，见模块头。
+#[cfg(windows)]
+pub fn delete_generic(target: &str) -> Result<bool> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_NOT_FOUND;
+    use windows::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
+    let wide: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `wide` 是以 NUL 结尾的 UTF-16，调用期间一直活着。
+    match unsafe { CredDeleteW(PCWSTR(wide.as_ptr()), CRED_TYPE_GENERIC, 0) } {
+        Ok(()) => Ok(true),
+        Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => Ok(false),
+        Err(e) => Err(crate::error::GateError::Other(format!(
+            "删凭据管理器里的凭据失败（{target}）：{e}"
+        ))),
+    }
+}
+
+#[cfg(not(windows))]
+pub fn delete_generic(_target: &str) -> Result<bool> {
+    Ok(false)
 }
 
 #[cfg(windows)]

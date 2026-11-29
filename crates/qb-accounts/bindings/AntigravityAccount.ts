@@ -46,4 +46,24 @@ cli_dir: string | null, cli_logged_in: boolean, cli_auth_state: string,
 /**
  * CLI 那一半的凭据文件读不出来（不是「没有」）。同 `ide_unreadable`。
  */
-cli_unreadable: boolean, };
+cli_unreadable: boolean, 
+/**
+ * 这条槽位存着一份 Hub 登录（[`super::hub_slot`]），或者 Hub 此刻用的就是它、而且登着。
+ */
+hub_logged_in: boolean, 
+/**
+ * 那份 Hub 登录的邮箱（从 `id_token` 的载荷本机解出来，零网络）。读不出来就是 `None`。
+ */
+hub_email: string | null, 
+/**
+ * 凭据管理器里现在那份 Hub 登录记在这一条名下（上一次从面板起 Hub 用的就是它）。
+ */
+hub_live: boolean, 
+/**
+ * 存着的那份解不开（不是这个 Windows 用户 / 这台机器存的）。**不是「没登录」**。
+ */
+hub_unreadable: boolean, 
+/**
+ * 一句人话。
+ */
+hub_state: string, };

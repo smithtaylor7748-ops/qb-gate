@@ -204,8 +204,18 @@ export function validStatus(value) {
     (value.ip === null || typeof value.ip === "string") &&
     (value.baseline === null || typeof value.baseline === "string") &&
     Number.isFinite(value.checked_at) &&
-    Number.isFinite(value.ttl_ms)
+    Number.isFinite(value.ttl_ms) &&
+    // 2026-11-28：面板说浏览器归不归 IP 锁管。旧面板不带这个字段；带了就必须是布尔。
+    (value.gate === undefined || typeof value.gate === "boolean")
   );
+}
+
+/**
+ * 面板替使用者决定开不开保护吗（2026-11-28，`welcome` / `status` 里的 `gate`）。
+ * 回 `true` / `false` = 面板管、照它开 / 关；`null` = 旧面板没说，照旧由使用者自己开关。
+ */
+export function panelGate(message) {
+  return typeof message?.gate === "boolean" ? message.gate : null;
 }
 
 /**
@@ -277,11 +287,14 @@ export function reconnectBackoff(attempt) {
  * - `arm`：还没开启，发 arm（带上次放行的出口）；
  * - `rearm`：开过、但这会儿不放行（查不到、过期、手动关门……）：先 disarm 再 arm（带上次放行的出口）。
  *   带着出口去核，只有出口跟使用者放行过的那一个一模一样才会重新放行，不会悄悄换基准。
+ *
+ * `managed`（2026-11-28）：面板让浏览器归 IP 锁管时，放不放行只看 IP 锁的判定（白名单内换 IP 照样放），
+ * 没有「等使用者点重新放行」这一步 —— 连旧连接遗留的 `ip_changed` 也按 rearm 自己再核。
  */
-export function nextStep({ protect, status, busy, now, notBefore }) {
+export function nextStep({ protect, status, busy, now, notBefore, managed = false }) {
   if (!protect || !status || busy) return { kind: "wait" };
   if (status.allow || status.checking) return { kind: "wait" };
-  if (status.armed && NEEDS_USER.has(status.code)) return { kind: "user" };
+  if (!managed && status.armed && NEEDS_USER.has(status.code)) return { kind: "user" };
   if (now < notBefore) return { kind: "wait", at: notBefore };
   return { kind: status.armed ? "rearm" : "arm" };
 }
@@ -445,7 +458,11 @@ export function offlineReason(message) {
  */
 export function describe(state) {
   const status = state.status;
-  const pause = state.protect ? [{ action: "pause", label: "暂停保护" }] : [];
+  // 面板管着（浏览器归 IP 锁管，2026-11-28）：开 / 关都在面板「IP 锁 → 门禁范围」里，插件里不摆暂停 ——
+  // 摆了也没用，下一条 status（2 秒内）就照面板的说法改回来。
+  const managed = state.managed === true;
+  const pause =
+    state.protect && !managed ? [{ action: "pause", label: "暂停保护" }] : [];
   if (!state.paired) {
     return {
       tone: state.protect ? "danger" : "muted",
@@ -470,17 +487,21 @@ export function describe(state) {
           : "连不上 QB Gate",
       detail:
         (state.linkReason ? `${state.linkReason}。` : "") +
-        "QB Gate 面板没在运行时插件连不上；打开面板后会自动连上。面板里提示「一键重连」时点它。",
+        "QB Gate 面板没在运行时插件连不上；打开面板后会自动连上。面板里提示「一键重连」时点它。" +
+        (managed && state.protect
+          ? "浏览器跟着面板的 IP 锁：面板没开时受保护网站一律拦着，跟应用一样。"
+          : ""),
       primary: connecting ? null : { action: "retry", label: "重试连接" },
       secondary: pause,
     };
   }
   if (!state.protect) {
+    // 面板管着的时候保护一定开着；走到这里就是浏览器没有归 IP 锁管（或旧面板），开关在使用者手里。
     return {
       tone: "muted",
       title: "已连接，保护未开启",
       detail:
-        "开启后，只有 QB Gate 确认出口 IP 没变时，受保护网站（默认是 Claude 官方网站）才能打开。其他网站不受影响。",
+        "开启后，只有 QB Gate 确认出口 IP 没变时，受保护网站（默认是 Claude 官方网站）才能打开。其他网站不受影响。也可以在 QB Gate「IP 锁 → 门禁范围」里打开「浏览器也归门禁管」，让保护跟着面板的 IP 锁、不用在这里开关。",
       primary: { action: "enable", label: "开启保护" },
       secondary: [],
     };
@@ -489,7 +510,9 @@ export function describe(state) {
     return {
       tone: "ok",
       title: "保护中：受保护网站可以打开",
-      detail: `出口 IP ${status?.ip ?? "已核实"}。出口一变、QB Gate 断开或查不到，受保护网站会立刻被拦下。`,
+      detail: managed
+        ? `出口 IP ${status?.ip ?? "已核实"} 在 QB Gate 的 IP 锁白名单内（跟着面板的 IP 锁，不用在这里开关）。换到白名单外、QB Gate 断开或查不到，受保护网站会立刻被拦下。`
+        : `出口 IP ${status?.ip ?? "已核实"}。出口一变、QB Gate 断开或查不到，受保护网站会立刻被拦下。`,
       primary: null,
       secondary: pause,
     };
@@ -521,7 +544,7 @@ export function describe(state) {
       secondary: pause,
     };
   }
-  if (status.armed && NEEDS_USER.has(status.code)) {
+  if (!managed && status.armed && NEEDS_USER.has(status.code)) {
     const change =
       status.baseline && status.ip
         ? `（原来 ${status.baseline}，现在 ${status.ip}）`
@@ -541,7 +564,11 @@ export function describe(state) {
   return {
     tone: "danger",
     title: "已拦截受保护网站",
-    detail: `${shortText(status.reason) || "QB Gate 没有放行"}。${wait}只有出口 IP 跟你放行过的一样时才会自动恢复。`,
+    detail: `${shortText(status.reason) || "QB Gate 没有放行"}。${wait}${
+      managed
+        ? "出口回到 IP 锁白名单内、QB Gate 放行之后会自动恢复，不用在这里点什么。"
+        : "只有出口 IP 跟你放行过的一样时才会自动恢复。"
+    }`,
     primary: { action: "retry", label: "立即重新检查" },
     secondary: pause,
   };

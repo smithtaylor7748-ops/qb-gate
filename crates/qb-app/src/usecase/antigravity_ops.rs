@@ -4,7 +4,9 @@
 //!
 //! [`crate::workspace::launch`]：`gated()` 验 IP 解锁 → 先关掉正在跑的那份（单实例）→
 //! `sessions::start`（Job Object）→ 租约 → 命令层挂看门狗（桌面档，零宽限）。
-//! 没有槽位（令牌在 Windows 凭据管理器，目录隔离隔不开），起的就是使用者本机那份登录。
+//! Hub 的令牌在 Windows 凭据管理器（按用户全局），目录隔离隔不开：2026-11-28 起关干净之后、
+//! 起之前把激活槽位那份 Hub 登录换进去（[`prepare_hub_login`] → `hub_slot`）；没有槽位时
+//! 起的就是使用者本机那份登录，一个字不动。
 //!
 //! # 起反重力之后自动附加汉化引擎
 //!
@@ -33,7 +35,7 @@
 //! # 反重力 IDE 槽位、账户状态与本机用量（0.30.0）
 //!
 //! - **IDE 槽位** = 一个 `--user-data-dir`（`qb_accounts::antigravity::ide`）。「登录」= 起 IDE，
-//!   在它的窗口里登 Google；面板只问状态库里令牌那一行的长度。Hub 没有槽位（令牌在凭据管理器）。
+//!   在它的窗口里登 Google；面板只问状态库里令牌那一行的长度。Hub 的登录按槽位「换」（见上）。
 //! - **账户状态与额度** 读的是 IDE 自己写在 `state.vscdb` 里的 `userStatus`（邮箱、档位、
 //!   各模型剩余比例与重置时间）—— 零网络请求，**不调 Google 的内部接口**。读哪一份：
 //!   激活槽位的，没有槽位就是默认资料目录那份。
@@ -44,7 +46,9 @@
 //! 面板起的那份 IDE 的 `DevToolsActivePort` 在槽位目录里，不在 `%APPDATA%\Antigravity IDE`。
 use crate::error::{GateError, Result};
 use crate::gate::GateState;
-use qb_accounts::antigravity::{account, hub, ide, status as ag_status, usage as ag_usage};
+use qb_accounts::antigravity::{
+    account, hub, hub_slot, ide, status as ag_status, usage as ag_usage,
+};
 use qb_contract::domain::{Client, IdentityKind, Session};
 use qb_install::install::antigravity::{self, Product};
 use qb_station::station::pricing;
@@ -95,6 +99,13 @@ pub struct AntigravityStatus {
     /// 于是同一个账户要建两次、登两次，而只用 IDE 的人永远看着一句
     /// 「Gemini CLI · 0 个槽位」。升级迁移见 [`account::migrate`]。
     pub accounts: account::AntigravityAccounts,
+    /// 凭据管理器里那份 Hub 登录此刻记在哪条账户名下（2026-11-28，`hub_slot`）。`None` = 没有槽位，
+    /// 或者还没从面板起过 Hub（升级前那份还没认出主人）。
+    pub hub_owner_label: Option<String>,
+    /// 有一份 Hub 登录还没归到任何账户（升级前就有、认不出主人的那份，见 `hub_slot` 模块头「升级」）。
+    pub hub_unassigned: bool,
+    /// 那份的邮箱（本机从 `id_token` 解出来）。解不出来就是 `None`。
+    pub hub_unassigned_email: Option<String>,
     /// 下面那份账户状态读自哪一份 IDE 资料：`"槽位「工作」"` 或 `"默认资料目录"`。
     pub identity_source: String,
     /// IDE 写在本机的账户状态（邮箱 / 档位 / 各模型剩余额度）。`None` = 那份资料还没登录过。
@@ -174,26 +185,148 @@ pub fn status() -> Result<AntigravityStatus> {
     };
     // Hub 那一侧同理：读不出来不让整页报错，也**不降级成「没登录」**。
     let (hub_identity, hub_identity_error) = hub_identity();
+    let live_hub = hub_logged_in();
+    let root = account::root();
+    let accounts = with_live_hub(
+        with_login_health({
+            // 上次「稍后归档」的那些顺手再挪一次（挪不动就留着）。
+            let _ = account::retry_pending(&root);
+            account::list(&root)?
+        }),
+        live_hub,
+        hub_identity.as_ref(),
+        hub_identity_error.as_deref(),
+    );
+    let hub_owner_label = accounts
+        .slots
+        .iter()
+        .find(|s| s.hub_live)
+        .map(|s| s.label.clone());
+    // 未归属那份读不出来不让整页报错：当成「有一份、邮箱不详」，界面照样提示去处理。
+    let (hub_unassigned, hub_unassigned_email) = match hub_slot::unassigned_email(&root) {
+        Ok(Some(email)) => (true, email),
+        Ok(None) => (false, None),
+        Err(_) => (true, None),
+    };
     Ok(AntigravityStatus {
         hub: product_status(Product::Hub, &sessions),
         ide: product_status(Product::Ide, &sessions),
         under_gate: crate::settings::antigravity_under_gate(),
         login_seen: antigravity::login_seen_in_log(&roaming),
-        hub_logged_in: hub_logged_in(),
+        hub_logged_in: live_hub,
         hub_identity,
         hub_identity_error,
         gemini_cli_installed: qb_install::install::detect::gemini_cli_candidates()
             .into_iter()
             .any(|p| p.is_file()),
-        accounts: with_login_health({
-            // 上次「稍后归档」的那些顺手再挪一次（挪不动就留着）。
-            let _ = account::retry_pending(&account::root());
-            account::list(&account::root())?
-        }),
+        accounts,
+        hub_owner_label,
+        hub_unassigned,
+        hub_unassigned_email,
         identity_source,
         identity,
         identity_error,
     })
+}
+
+/// 凭据管理器里那份 Hub 登录记在哪条名下，那一条的 Hub 徽标就照**此刻**凭据管理器里的说
+/// （2026-11-28）。槽位文件只在下一次「存」时才跟上 —— 使用者刚在 Hub 窗口里登完，
+/// 行上就该写「Hub 已登录」，不是等下次起 Hub。
+fn with_live_hub(
+    mut accounts: account::AntigravityAccounts,
+    live: bool,
+    identity: Option<&hub::AntigravityHubIdentity>,
+    identity_error: Option<&str>,
+) -> account::AntigravityAccounts {
+    for a in accounts.slots.iter_mut().filter(|a| a.hub_live) {
+        if let Some(err) = identity_error {
+            a.hub_logged_in = false;
+            a.hub_unreadable = true;
+            a.hub_state = format!("Hub 的登录读不出来：{err}");
+        } else if live {
+            a.hub_logged_in = true;
+            a.hub_unreadable = false;
+            a.hub_email = identity
+                .and_then(|i| i.email.clone())
+                .or(a.hub_email.take());
+            a.hub_state = "Hub 现在用的就是这一条的登录".into();
+        } else {
+            a.hub_logged_in = false;
+            a.hub_unreadable = false;
+            a.hub_email = None;
+            a.hub_state = "Hub 现在归这一条，还没登录：在 Hub 窗口里登，登完记到这一条".into();
+        }
+    }
+    accounts
+}
+
+/// 起 Hub 之前（已经关干净）：先存、再换上激活槽位那份（`hub_slot::prepare_launch`）。
+///
+/// 审计只写做了哪一步、哪条槽位，**不写邮箱、不写令牌**。
+pub fn prepare_hub_login() -> Result<()> {
+    let root = account::root();
+    let (settled, prepared) = hub_slot::prepare_launch(&root, &hub_slot::SystemStore::new())?;
+    audit_settled(&settled);
+    match prepared {
+        hub_slot::Prepared::NoSlots => {}
+        hub_slot::Prepared::Restored { label, .. } => crate::audit::write(&format!(
+            "起反重力 Hub：用账户「{label}」存着的 Hub 登录"
+        )),
+        hub_slot::Prepared::Cleared { label, .. } => crate::audit::write(&format!(
+            "起反重力 Hub：账户「{label}」还没有 Hub 登录，已清空凭据管理器那一条，Hub 会打开登录页；登完记到这个账户"
+        )),
+    }
+    Ok(())
+}
+
+/// 只「存」不「换」：凭据管理器里那份记回它的主人。切账户、关 Hub 时调；失败只写审计 ——
+/// 没存下来的登录还在凭据管理器里，下一次起 Hub 前会再存一次，存不下来就不换（`hub_slot`）。
+fn settle_hub_quietly() {
+    match hub_slot::settle(&account::root(), &hub_slot::SystemStore::new()) {
+        Ok(s) => audit_settled(&s),
+        Err(e) => crate::audit::write(&format!("没能把 Hub 现在的登录存回它的账户：{e}")),
+    }
+}
+
+fn audit_settled(settled: &hub_slot::Settled) {
+    let label = |id: &str| {
+        account::list(&account::root())
+            .ok()
+            .and_then(|a| a.slots.into_iter().find(|s| s.id == id).map(|s| s.label))
+            .unwrap_or_else(|| id.to_string())
+    };
+    match settled {
+        hub_slot::Settled::NoSlots | hub_slot::Settled::Unchanged => {}
+        hub_slot::Settled::Saved { slot } => crate::audit::write(&format!(
+            "Hub 现在的登录已存回账户「{}」（加密存在本机，不记内容）",
+            label(slot)
+        )),
+        hub_slot::Settled::LoggedOut { slot } => crate::audit::write(&format!(
+            "Hub 里退出了登录：账户「{}」存着的那份已留作上一份",
+            label(slot)
+        )),
+        hub_slot::Settled::Adopted { slot } => crate::audit::write(&format!(
+            "升级前就有的那份 Hub 登录认出是账户「{}」的，已记到它名下",
+            label(slot)
+        )),
+        hub_slot::Settled::Unassigned => crate::audit::write(
+            "升级前就有的那份 Hub 登录认不出是哪个账户的，已加密另存为「未归属」，可在反重力页归到某个账户",
+        ),
+    }
+}
+
+/// 把「未归属」那份 Hub 登录归到一条账户（那一条还没有 Hub 登录才行）。
+pub fn hub_adopt(id: &str) -> Result<()> {
+    hub_slot::adopt_unassigned(&account::root(), id, &hub_slot::SystemStore::new())?;
+    crate::audit::write(&format!("「未归属」的 Hub 登录已归到反重力账户 {id}"));
+    Ok(())
+}
+
+/// 不要「未归属」那份了（留一份上一份，界面不再提示）。
+pub fn hub_discard() -> Result<()> {
+    hub_slot::discard_unassigned(&account::root())?;
+    crate::audit::write("「未归属」的 Hub 登录已收起（本机还留着一份上一份）");
+    Ok(())
 }
 
 /// 联网额度那条路问出来的「Google 不认这份登录了」叠到账户列表上（2026-09-23）。
@@ -267,6 +400,9 @@ pub fn ide_create(label: &str) -> Result<String> {
 /// 切换 = 换激活槽位。**不关、不起任何东西**：正在跑的 IDE 继续用它起来时那份资料，
 /// 下次从面板起 IDE 才用新槽位（跟 Codex 页同一个语义，界面上写明）。
 pub fn ide_select(id: &str) -> Result<()> {
+    // Hub 那一半（2026-11-28）：切走之前把凭据管理器里那份存回它的主人（只存不换 —— Hub 可能开着，
+    // 换要等下一次从面板起 Hub、关干净之后，见 `hub_slot`）。
+    settle_hub_quietly();
     account::select(&account::root(), id)?;
     let _ = ide_profile_in_use();
     crate::audit::write(&format!("反重力账户切换到 {id}"));
@@ -406,6 +542,17 @@ pub async fn launch(product: Product, gate: &GateState) -> Result<Session> {
     if product == Product::Ide {
         ide_profile_in_use()?;
     }
+    // 2026-11-28：Hub 的登录跟着账户槽位走。先关干净（开着换会被它的语言服务器写回去），
+    // 再把凭据管理器里现在那份存回它的主人、换上激活槽位那份；激活槽位还没有就清空，
+    // Hub 打开就是登录页。换不成就不起 —— 起出来是别的账户比起不来更糟。见 `hub_slot` 模块头。
+    // 下面 `workspace::launch` 还会再「先关正在跑的」一次，那时已经没有在跑的了。
+    // （放在这里、不放进 `workspace::launch`：workspace 不许回头依赖 usecase，模块环护栏钉着。）
+    if product == Product::Hub {
+        crate::workspace::close_antigravity_for_launch(product, gate, |_| {}).await?;
+        tokio::task::spawn_blocking(prepare_hub_login)
+            .await
+            .map_err(|e| GateError::Other(format!("换 Hub 登录的线程异常退出：{e}")))??;
+    }
     let session =
         crate::workspace::launch(client_of(product), IdentityKind::Official, "", None, gate)
             .await?;
@@ -462,7 +609,12 @@ pub async fn close(product: Product, gate: &GateState) -> Result<usize> {
     if product == Product::Hub {
         let _ = crate::plugins::antigravity_ui::stop();
     }
-    crate::workspace::close_antigravity_for_launch(product, gate, |_| {}).await
+    let closed = crate::workspace::close_antigravity_for_launch(product, gate, |_| {}).await?;
+    if product == Product::Hub {
+        // 关干净之后把它最后那份登录存回主人（在 Hub 里登过、换新过令牌的都记下来）。
+        let _ = tokio::task::spawn_blocking(settle_hub_quietly).await;
+    }
+    Ok(closed)
 }
 
 // ------------------------------------------------------------------ 账户的 Gemini CLI 那一半

@@ -66,6 +66,16 @@ fn config(dir: &Dir, authority: Authority) -> Config {
             name: "Fixture".into(),
             origin: "https://fixture.invalid".into(),
         }])),
+        // 默认是 0.25.16 那套严格基准（不读真实设置）；跟着 IP 锁的那几条测试换成 `following`。
+        follow_gate: Arc::new(|| false),
+    }
+}
+
+/// 浏览器归 IP 锁管时的配置（2026-11-28）。
+fn following(dir: &Dir, authority: Authority) -> Config {
+    Config {
+        follow_gate: Arc::new(|| true),
+        ..config(dir, authority)
     }
 }
 
@@ -1482,4 +1492,94 @@ fn proofs_match_the_documented_webcrypto_vectors() {
         proof(&token, "claimed", "0123456789abcdef", &claim),
         "4d26b086c90ffd9ae1cfaeacf6873686998cf209bca847a94db4c66b382ba83a"
     );
+}
+
+// ------------------------------------------------------------------ 跟着 IP 锁（2026-11-28）
+
+/// 可切换的假判定：`Some(ip)` = 在白名单内；`None` = 换到了白名单外。
+fn gate_like(state: &Arc<Mutex<Option<String>>>) -> Authority {
+    let state = state.clone();
+    Arc::new(move || {
+        let now = state.lock().unwrap().clone();
+        Box::pin(async move {
+            match now {
+                Some(ip) => Judgement::Allowed { ip },
+                None => Judgement::IpNotAllowed {
+                    ip: "198.51.100.9".into(),
+                },
+            }
+        })
+    })
+}
+
+#[tokio::test]
+async fn following_the_ip_lock_tells_the_extension_and_keeps_allowing_across_allowlisted_changes() {
+    let state = Arc::new(Mutex::new(Some("203.0.113.1".to_string())));
+    let dir = Dir::new();
+    let link = Link::new(following(&dir, gate_like(&state)));
+    let ext = pair(&link, ORIGIN).await;
+    let port = port_of(&link).await;
+    let conn = open(port, &ext).await;
+    assert_eq!(
+        status_http(port, ORIGIN, &conn.session).await.body["gate"],
+        true,
+        "插件要知道浏览器归 IP 锁管，才能自己开保护"
+    );
+    let armed = arm_http(port, ORIGIN, &conn.session, json!({})).await;
+    assert_eq!(armed.body["allow"], true);
+
+    // 白名单内换了出口：跟应用一样照样放行，基准跟着走 —— 不再锁死等「重新放行」。
+    *state.lock().unwrap() = Some("203.0.113.2".into());
+    monitor_check(&*shared_of(&link).await).await;
+    let s = status_http(port, ORIGIN, &conn.session).await.body;
+    assert_eq!(s["allow"], true, "{s}");
+    assert_eq!(s["baseline"], "203.0.113.2");
+
+    // 换到白名单外：拦，原因是 IP 锁的判定，不是「出口变了」。
+    *state.lock().unwrap() = None;
+    monitor_check(&*shared_of(&link).await).await;
+    let s = status_http(port, ORIGIN, &conn.session).await.body;
+    assert_eq!(s["allow"], false);
+    assert_eq!(s["code"], "ip_not_allowed");
+
+    // 回到白名单内：插件自己「先暂停再开」（`nextStep` 的 rearm），带着旧基准也放行 ——
+    // 不需要使用者点什么。（已触发时直接再 arm 是原样不变，协议第七节。）
+    *state.lock().unwrap() = Some("203.0.113.3".into());
+    post(
+        port,
+        "/v2/disarm",
+        Some(ORIGIN),
+        Some(&conn.session),
+        json!({}),
+    )
+    .await;
+    let resumed = arm_http(
+        port,
+        ORIGIN,
+        &conn.session,
+        json!({"baseline": "203.0.113.2"}),
+    )
+    .await;
+    assert_eq!(resumed.body["allow"], true, "{}", resumed.body);
+    assert_ne!(resumed.body["code"], "ip_changed");
+    link.stop(Ending::PanelExit).await;
+}
+
+#[tokio::test]
+async fn outside_the_ip_lock_the_old_strict_baseline_still_applies_and_says_so() {
+    let ip = Arc::new(Mutex::new("203.0.113.1".to_string()));
+    let dir = Dir::new();
+    let link = Link::new(config(&dir, switchable(&ip)));
+    let ext = pair(&link, ORIGIN).await;
+    let port = port_of(&link).await;
+    let conn = open(port, &ext).await;
+    let armed = arm_http(port, ORIGIN, &conn.session, json!({})).await;
+    assert_eq!(armed.body["allow"], true);
+    assert_eq!(armed.body["gate"], false);
+    *ip.lock().unwrap() = "203.0.113.2".into();
+    monitor_check(&*shared_of(&link).await).await;
+    let s = status_http(port, ORIGIN, &conn.session).await.body;
+    assert_eq!(s["code"], "ip_changed");
+    assert_eq!(s["allow"], false);
+    link.stop(Ending::PanelExit).await;
 }

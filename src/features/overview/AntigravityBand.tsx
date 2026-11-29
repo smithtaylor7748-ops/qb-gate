@@ -6,7 +6,9 @@
  *   - 左边一张槽位卡装**两种**槽位，脚注上一对页签切换：
  *       · **反重力 IDE 槽位**（0.30.0）—— 一个槽位一个 `--user-data-dir`。IDE 是 VS Code 分支，
  *         登录令牌在那个目录的 `state.vscdb` 里，换目录就是换登录；面板只问令牌那一行的长度。
- *         **Hub 没有槽位**：它的令牌在 Windows 凭据管理器（按用户全局），换号在它自己界面里做。
+ *         **Hub 的登录也跟着账户走**（2026-11-28）：它的令牌在 Windows 凭据管理器里只能放一份，
+ *         所以每条账户加密存一份，从面板起 Hub 时换上（后端 `hub_slot`）；账户行上多一枚「Hub」徽标，
+ *         升级前认不出主人的那份显示成「未归属」提示条，可以归到当前账户。
  *       · **Gemini CLI 槽位** —— 酒馆的 Gemini 桥接用（`GEMINI_CLI_HOME`）。
  *   - 右上是启动卡：跟 Claude 页同一套 `Tile` + `.launchcol` 2×2 —— Hub / IDE / 酒馆 / 一键关闭。
  *     起之前验 IP、先关正在跑的、挂看门狗（桌面档，零宽限）。IDE 起的是**激活槽位**那份资料。
@@ -355,10 +357,16 @@ export default function AntigravityBand() {
         endTask(task, e instanceof Error ? e.message : String(e));
         throw e;
       }
-      const who = product === "ide" ? (slot ?? activeIde) : undefined;
+      // Hub 也跟着账户走（2026-11-28）：起之前后端换上了这条账户存着的那份 Hub 登录，
+      // 还没有就清空了，Hub 打开是登录页，登完记到这条账户名下。
+      const who = slot ?? activeIde;
       toast.ok(
         product === "hub"
-          ? "反重力已启动；汉化引擎会在它的调试端口起来后自动附加"
+          ? who
+            ? who.hub_logged_in
+              ? `反重力已用账户「${who.label}」的登录启动；汉化引擎会在它的调试端口起来后自动附加`
+              : `反重力已启动：账户「${who.label}」还没有 Hub 登录，在它的窗口里用 Google 登录，登完就记在这个账户名下`
+            : "反重力已启动；汉化引擎会在它的调试端口起来后自动附加"
           : who
             ? `反重力 IDE 已用账户「${who.label}」启动；${who.ide_logged_in ? "" : "在它的窗口里用 Google 登录，"}汉化引擎会在调试端口起来后自动附加`
             : "反重力 IDE 已启动；汉化引擎会在它的调试端口起来后自动附加",
@@ -394,6 +402,61 @@ export default function AntigravityBand() {
       setBusy(false);
     }
     await requestLaunch("ide", slot);
+  }
+
+  /**
+   * 账户行上的「Hub 未登录」（2026-11-28）：不是激活账户就先切过去，再起 Hub —— 后端起之前
+   * 换上这条账户那份 Hub 登录（还没有就是登录页）。走的是跟 IDE 同一条确认 / 启动路径。
+   */
+  async function requestHubLaunch(slot: AntigravityAccount) {
+    setError("");
+    if (!slot.active) {
+      setBusy(true);
+      try {
+        await antigravityApi.ideSelect(slot.id);
+        await status.refresh();
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        setError(msg);
+        toast.error(msg);
+        setBusy(false);
+        return;
+      }
+      setBusy(false);
+    }
+    await requestLaunch("hub", slot);
+  }
+
+  /** 「未归属」那份 Hub 登录归到当前账户 / 收起来（2026-11-28）。弹窗由脚注那颗「处理」打开。 */
+  const [hubAsk, setHubAsk] = useState(false);
+  async function adoptHub(slot: AntigravityAccount) {
+    setBusy(true);
+    try {
+      await antigravityApi.hubAdopt(slot.id);
+      toast.ok(
+        `已把那份 Hub 登录归到账户「${slot.label}」；下次从面板用它起 Hub 就是这个账户`,
+      );
+      setHubAsk(false);
+      await status.refresh();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function discardHub() {
+    setBusy(true);
+    try {
+      await antigravityApi.hubDiscard();
+      toast.ok("那份 Hub 登录已收起（本机还留着一份，不会再提示）");
+      setHubAsk(false);
+      await status.refresh();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
   }
 
   /** 点「一键关闭反重力」：Hub 与 IDE 一起收。同样先查有没有东西在跑。 */
@@ -528,7 +591,12 @@ export default function AntigravityBand() {
   const page = Math.min(pageRaw < 0 ? autoPage : pageRaw, pages - 1);
   const [adding, setAdding] = useState(false);
   const [label, setLabel] = useState("");
-  async function create() {
+  /**
+   * 新建一条账户，建完直接去起要登录的那个程序（2026-11-28 起可以选 Hub 或 IDE）：
+   * 新账户不是激活的就先切过去，里面自己判断要不要弹框。Hub 那边新账户还没有登录，
+   * 起来就是登录页，登完记到这条账户。
+   */
+  async function create(target: AntigravityProduct) {
     if (!adding) return;
     setBusy(true);
     setError("");
@@ -538,9 +606,8 @@ export default function AntigravityBand() {
       setAdding(false);
       setLabel("");
       setPage(Math.floor(slots.length / PER_PAGE));
-      // 新建完直接去起 IDE：新槽位不是激活的就先切过去（里面自己判断要不要弹框）。
       setBusy(false);
-      await requestIdeLaunch({
+      const fresh: AntigravityAccount = {
         id,
         label: label.trim(),
         active: slots.length === 0,
@@ -557,7 +624,15 @@ export default function AntigravityBand() {
         cli_logged_in: false,
         cli_auth_state: "",
         cli_unreadable: false,
-      });
+        hub_logged_in: false,
+        hub_email: null,
+        hub_live: false,
+        hub_unreadable: false,
+        hub_state: "",
+      };
+      await (target === "hub"
+        ? requestHubLaunch(fresh)
+        : requestIdeLaunch(fresh));
       return;
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
@@ -670,13 +745,13 @@ export default function AntigravityBand() {
   ) => {
     const running = !!p?.session_id;
     const state = running ? "运行中" : p?.installed ? "未运行" : "未安装";
-    // IDE 起的是激活槽位那份资料：写进副标题，让人知道点下去登的是谁。
-    const who =
-      product === "ide"
-        ? activeIde
-          ? ` · 槽位「${shortLabel(activeIde.label)}」`
-          : " · 默认资料"
-        : " · 单实例";
+    // IDE 起的是激活槽位那份资料；Hub 起之前换上激活账户那份 Hub 登录（2026-11-28）。
+    // 都写进副标题，让人知道点下去用的是谁。
+    const who = activeIde
+      ? ` · 账户「${shortLabel(activeIde.label)}」`
+      : product === "ide"
+        ? " · 默认资料"
+        : " · 本机登录";
     return (
       <Tile
         icon={
@@ -729,6 +804,7 @@ export default function AntigravityBand() {
         busy={busy}
         ideInstalled={!!ide?.installed}
         cliInstalled={!!status.data?.gemini_cli_installed}
+        hubInstalled={!!hub?.installed}
         now={nowMs}
         // 源行自己也要拿到 `attachFrom`：它那一行上的「取消」靠的就是它（2026-09-25）。
         // 原来只传给「能并进去」的行，而 `canAttach` 对同一条回 false —— 取消键永远不出现，
@@ -744,6 +820,7 @@ export default function AntigravityBand() {
           setAsk({ action: "ide-switch", id: s.id, label: s.label });
         }}
         onOpenIde={() => void requestIdeLaunch(s)}
+        onOpenHub={() => void requestHubLaunch(s)}
         online={online[s.id]?.quota ?? null}
         onlineError={online[s.id]?.error ?? ""}
         onlineLoading={
@@ -832,15 +909,15 @@ export default function AntigravityBand() {
             <div className="py-3">
               <h3>建一个反重力账户</h3>
               <p className="notice mt-2">
-                一条 = 一个 Google 账户，底下两半：<strong>IDE</strong>{" "}
+                一条 = 一个 Google 账户，各管各的登录：<strong>IDE</strong>{" "}
                 一个独立的资料目录（在 IDE 自己的窗口里登录），
                 <strong>Gemini CLI</strong> 一个 <code>GEMINI_CLI_HOME</code>
-                （酒馆的 Gemini
-                桥接用）。两半各登各的，登录都在官方客户端里完成；面板不经手登录，
-                只在你点额度刷新时读一次它们存在本机的令牌、在内存里用（过期了在内存里换新），
-                不写回、不落盘。现有的默认资料保持原样。
-                <strong>Hub 没有槽位</strong>
-                ：它的令牌在 Windows 凭据管理器里，换号在它自己界面里做。
+                （酒馆的 Gemini 桥接用），<strong>Hub</strong>{" "}
+                一份按账户加密存在本机的登录 —— Hub 的登录在 Windows
+                凭据管理器里只能放一份，所以从面板起 Hub
+                时换上当前账户那份；新账户第一次起 Hub
+                是登录页，在它窗口里登完就记在这个账户名下。登录都在官方客户端里完成，
+                面板不经手登录；额度只在你点刷新时读一次本机令牌、在内存里用。现有的默认资料保持原样。
               </p>
               {status.data && !status.data.gemini_cli_installed && (
                 <Button
@@ -855,11 +932,30 @@ export default function AntigravityBand() {
           )}
           {slots.length > 0 && <AntigravityQuotaLegend />}
           <div className="account-slot-list">{slotRows}</div>
-          {/* 脚注一行装下计数 + 翻页：这一页是固定高度，不另起一行。 */}
+          {/* 脚注一行装下计数 + 翻页：这一页是固定高度，不另起一行。
+              升级前就有、认不出是哪个账户的那份 Hub 登录（2026-11-28，`hub_slot`「未归属」）也只占这一行：
+              一句黄字 +「处理」，弹窗里再给「归到当前账户」「不要这份」—— 摆在列表上方会把账户行压扁。 */}
           <div className="account-pagination">
             {attachSource ? (
               <span className="notice qb-tone-warn">
                 挑一条把「{attachSource.label}」并进去
+              </span>
+            ) : status.data?.hub_unassigned && slots.length > 0 ? (
+              <span
+                className="notice qb-tone-warn"
+                data-testid="ag-hub-unassigned"
+                title="升级前 Hub 里就登着的那份，认不出是哪个账户的，面板把它加密存了起来：起 Hub 时不会被换上，也不会丢"
+              >
+                Hub 有一份未归属的登录
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="ml-1"
+                  disabled={busy}
+                  onClick={() => setHubAsk(true)}
+                >
+                  处理
+                </Button>
               </span>
             ) : (
               <span className="notice">
@@ -1090,6 +1186,51 @@ export default function AntigravityBand() {
           </Button>
         </div>
       </Modal>
+      {/* 未归属的那份 Hub 登录（2026-11-28）：脚注「处理」打开。 */}
+      <Modal
+        open={hubAsk}
+        onClose={() => !busy && setHubAsk(false)}
+        title="Hub 里原来那份登录"
+        footer={
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="primary"
+              loading={busy}
+              disabled={!activeIde || activeIde.hub_logged_in}
+              title={
+                !activeIde
+                  ? "还没有账户：先新建一个"
+                  : activeIde.hub_logged_in
+                    ? "当前账户已经有 Hub 登录了，不覆盖：新建一个账户并切过去，再回来归到它"
+                    : undefined
+              }
+              onClick={() => activeIde && void adoptHub(activeIde)}
+            >
+              {activeIde
+                ? `归到当前账户「${shortLabel(activeIde.label)}」`
+                : "归到当前账户"}
+            </Button>
+            <Button loading={busy} onClick={() => void discardHub()}>
+              不要这份
+            </Button>
+          </div>
+        }
+      >
+        <p data-testid="ag-hub-unassigned-detail">
+          升级前 Hub 里就登着一份（
+          {status.data?.hub_unassigned_email ?? "邮箱读不出来"}
+          ），面板认不出它是哪个账户的，就把它加密存了起来：起 Hub
+          时不会被换上，也不会丢。归到一个还没有 Hub
+          登录的账户之后，用那个账户起 Hub
+          就是它；「不要这份」只是收起来（本机还留一份），不再提示。
+        </p>
+        {activeIde?.hub_logged_in && (
+          <p className="notice mt-2">
+            当前账户「{activeIde.label}」已经有自己的 Hub
+            登录，不覆盖。想留着这份：新建一个账户并切过去，再回来点这里。
+          </p>
+        )}
+      </Modal>
       <Modal
         open={adding}
         onClose={() => !busy && setAdding(false)}
@@ -1098,7 +1239,8 @@ export default function AntigravityBand() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            void create();
+            // 回车走主按钮：装了 Hub 就在 Hub 里登，没装才去 IDE。
+            void create(hub?.installed ? "hub" : "ide");
           }}
           className="flex flex-col gap-3"
         >
@@ -1114,7 +1256,7 @@ export default function AntigravityBand() {
           />
           <p className="notice">
             {
-              "两半一起建：IDE 的资料目录与 Gemini CLI 的 home。下一步用它启动反重力 IDE，在 IDE 自己的窗口里用 Google 登录；CLI 那一半在列表里单独点「登录」。两处都不需要填写密码或粘贴 Token；面板只在你点额度刷新时读一次它们存在本机的令牌（在内存里用，不写回）。新账户只复制你的设置与快捷键，不复制登录。"
+              "建好后直接用它启动反重力（Hub）或反重力 IDE，在它们自己的窗口里用 Google 登录，登完就记在这个账户名下：Hub 的登录面板替你加密存一份、下次用这个账户起 Hub 时换上，IDE 的登录在它自己的资料目录里。Gemini CLI 那一半在列表里单独点「登录」。都不需要填写密码或粘贴 Token；新账户只复制你的设置与快捷键，不复制登录。"
             }
           </p>
           {error && (
@@ -1122,14 +1264,29 @@ export default function AntigravityBand() {
               {error}
             </p>
           )}
-          <Button
-            type="submit"
-            variant="primary"
-            loading={busy}
-            disabled={!label.trim()}
-          >
-            新建并登录
-          </Button>
+          {/* 两个按钮都不是 submit：回车走表单的 onSubmit（装了 Hub 就去 Hub，没装去 IDE）。 */}
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant={hub?.installed ? "primary" : "default"}
+              loading={busy}
+              disabled={!label.trim() || !hub?.installed}
+              title={hub?.installed ? undefined : "反重力 Hub 还没装"}
+              onClick={() => void create("hub")}
+            >
+              新建并在 Hub 里登录
+            </Button>
+            <Button
+              type="button"
+              variant={hub?.installed ? "default" : "primary"}
+              loading={busy}
+              disabled={!label.trim() || !ide?.installed}
+              title={ide?.installed ? undefined : "反重力 IDE 还没装"}
+              onClick={() => void create("ide")}
+            >
+              新建并在 IDE 里登录
+            </Button>
+          </div>
         </form>
       </Modal>
       <ConfirmDialog
@@ -1167,11 +1324,17 @@ export default function AntigravityBand() {
             所以正文可以直接报数，不用再写「如果有的话」这种模棱两可的话。 */}
         <p>
           {ask?.action === "launch"
-            ? `${ask.running === null ? "查不出现在有没有在跑（照样会先关）。" : ask.running > 0 ? `现在有 ${ask.running} 个进程在跑，` : ""}会先关掉正在跑的同一个程序（它是单实例，不退干净新起的只会把旧窗口拉到前面），正在运行的任务会中断，请先保存。归门禁时会先验出口 IP。`
+            ? `${ask.running === null ? "查不出现在有没有在跑（照样会先关）。" : ask.running > 0 ? `现在有 ${ask.running} 个进程在跑，` : ""}会先关掉正在跑的同一个程序（它是单实例，不退干净新起的只会把旧窗口拉到前面），正在运行的任务会中断，请先保存。归门禁时会先验出口 IP。${
+                ask.product === "hub" && (ask.slot ?? activeIde)
+                  ? (ask.slot ?? activeIde)?.hub_logged_in
+                    ? `关掉之后先把它现在的登录存回原来的账户，再换上账户「${(ask.slot ?? activeIde)?.label}」的 Hub 登录。`
+                    : `关掉之后先把它现在的登录存回原来的账户；账户「${(ask.slot ?? activeIde)?.label}」还没有 Hub 登录，Hub 会打开登录页，登完记到这个账户。`
+                  : ""
+              }`
             : ask?.action === "close-all"
               ? `${ask.running > 0 ? `现在有 ${ask.running} 个进程在跑。` : "查不出现在有没有在跑（照关不误）。"}Hub 与 IDE 的所有窗口及正在运行的任务都会关掉，请先保存工作。登录资料保留在它们自己那里。`
               : ask?.action === "ide-switch"
-                ? "只换激活账户，不关不起任何东西：正在跑的 IDE 继续用它起来时那份资料，下次从面板启动 IDE 才用这一条。IDE 与 Gemini CLI 两半一起换；酒馆的 Gemini 桥接在跑时不能切，停酒馆后再来。"
+                ? "只换激活账户，不关不起任何东西：正在跑的 IDE / Hub 继续用它们起来时那份登录，下次从面板启动 IDE 或 Hub 才换成这一条（Hub 现在那份登录会先存回它原来的账户）。IDE、Gemini CLI、Hub 一起换；酒馆的 Gemini 桥接在跑时不能切，停酒馆后再来。"
                 : ask?.action === "ide-archive"
                   ? "账户从列表移除，它的资料目录（含登录状态、设置）保留在本机归档中。从旧清单升上来的那些目录留在原地不动。"
                   : ask?.action === "attach"

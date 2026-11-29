@@ -25,10 +25,16 @@ const props: SlotRowProps = {
     cli_logged_in: false,
     cli_auth_state: "未登录",
     cli_unreadable: false,
+    hub_logged_in: false,
+    hub_email: null,
+    hub_live: false,
+    hub_unreadable: false,
+    hub_state: "还没有 Hub 登录：从面板用这一条起 Hub，在它窗口里登",
   },
   busy: false,
   ideInstalled: true,
   cliInstalled: false,
+  hubInstalled: true,
   now,
   attachFrom: null,
   online: null,
@@ -37,6 +43,7 @@ const props: SlotRowProps = {
   onRefresh: noop,
   onSwitch: noop,
   onOpenIde: noop,
+  onOpenHub: noop,
   onLoginCli: noop,
   onArchive: noop,
   onAttachStart: noop,
@@ -121,4 +128,47 @@ it("模型清单兜底逐项保留 Gemini 4 和其它 Gemini，缺数据不补�
   expect(screen.getByText("剩 30%")).toBeTruthy();
   expect(screen.queryByText("剩 0%")).toBeNull();
   expect(screen.getByText("—")).toBeTruthy();
+});
+
+it("Hub 那一半：没登录是一颗按钮，点它去起 Hub；切走后还在用的那一条标「Hub 在用」", () => {
+  const openHub = vi.fn();
+  const view = render(<AntigravitySlotRow {...props} onOpenHub={openHub} />);
+  const hubBtn = screen.getByRole("button", { name: /Hub 未登录/ });
+  hubBtn.click();
+  expect(openHub).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText("Hub 在用")).toBeNull();
+
+  // 存着一份登录、而且 Hub 现在用的就是它，但当前账户已经切到别处。
+  view.rerender(
+    <AntigravitySlotRow
+      {...props}
+      onOpenHub={openHub}
+      slot={{
+        ...props.slot,
+        hub_logged_in: true,
+        hub_live: true,
+        hub_email: "a@example.com",
+        hub_state: "Hub 现在用的就是这一条的登录",
+      }}
+    />,
+  );
+  expect(screen.getByText("Hub 已登录")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Hub 未登录/ })).toBeNull();
+  expect(screen.getByText("Hub 在用")).toBeTruthy();
+});
+
+it("Hub 那一半存着的那份解不开：说「读不出来」，不画成「未登录」", () => {
+  render(
+    <AntigravitySlotRow
+      {...props}
+      slot={{
+        ...props.slot,
+        hub_unreadable: true,
+        hub_state:
+          "存着的 Hub 登录解不开（不是这台电脑上这个 Windows 用户存的）",
+      }}
+    />,
+  );
+  expect(screen.getByText("Hub 读不出来")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Hub 未登录/ })).toBeNull();
 });

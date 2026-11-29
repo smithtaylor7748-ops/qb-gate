@@ -66,6 +66,8 @@ export interface SlotRowProps {
   busy: boolean;
   ideInstalled: boolean;
   cliInstalled: boolean;
+  /** 反重力 Hub 装没装（2026-11-28：Hub 徽标没登录时点它 = 用这一条起 Hub）。 */
+  hubInstalled: boolean;
   /** 此刻的时钟，给「几小时后重置」用。由父组件统一给，避免每行各走各的表。 */
   now: number;
   /** 正在挑「并入哪一条」时，源槽位的 id；`null` = 没在挑。 */
@@ -79,6 +81,8 @@ export interface SlotRowProps {
   onRefresh: () => void;
   onSwitch: () => void;
   onOpenIde: () => void;
+  /** 「Hub 未登录」：不是当前账户就先切过去，再起 Hub（换上这条账户那份 Hub 登录，没有就是登录页）。 */
+  onOpenHub: () => void;
   onLoginCli: () => void;
   onArchive: () => void;
   /** 开始挑（传 `null` 取消）。 */
@@ -293,6 +297,7 @@ export default function AntigravitySlotRow({
   busy,
   ideInstalled,
   cliInstalled,
+  hubInstalled,
   now,
   attachFrom,
   online,
@@ -301,6 +306,7 @@ export default function AntigravitySlotRow({
   onRefresh,
   onSwitch,
   onOpenIde,
+  onOpenHub,
   onLoginCli,
   onArchive,
   onAttachStart,
@@ -479,6 +485,12 @@ export default function AntigravitySlotRow({
             {s.email ?? s.label}
           </strong>
           {s.active && <Pill tone="ok">当前</Pill>}
+          {/* 切了账户、还没从面板重起 Hub：Hub 还用着这一条的登录（2026-11-28）。 */}
+          {s.hub_live && !s.active && (
+            <span title="反重力 Hub 现在用的还是这一条的登录；从面板重起 Hub 才换成当前账户">
+              <Pill tone="warn">Hub 在用</Pill>
+            </span>
+          )}
         </div>
         <div className="acct-line acct-meta ag-halves">
           {s.email && (
@@ -503,6 +515,19 @@ export default function AntigravitySlotRow({
             state={s.cli_auth_state}
             disabled={busy || !cliInstalled}
             onClick={onLoginCli}
+          />
+          {/* Hub 那一半（2026-11-28）：每条账户都有，所以 `dir` 永远给一个值 —— 没登录就是
+              「Hub 未登录」，点它用这一条起 Hub（后端先换上这条账户的登录，没有就是登录页）。 */}
+          <Half
+            name="Hub"
+            dir="hub"
+            loggedIn={s.hub_logged_in}
+            unreadable={s.hub_unreadable}
+            state={
+              s.hub_email ? `${s.hub_email} · ${s.hub_state}` : s.hub_state
+            }
+            disabled={busy || !hubInstalled}
+            onClick={onOpenHub}
           />
           {credential}
         </div>

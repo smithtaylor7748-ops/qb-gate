@@ -14,6 +14,8 @@
 //!   不加 `--fresh` 时沿用上次的配对 —— 拿来测「面板重启之后插件自己连回来」。
 //! - `--fresh`：先删掉那个目录里的配对记录。
 //! - `--open`：发认领码时用默认浏览器打开认领页；`--browser <exe>`：改用这个浏览器打开（默认浏览器不是 Chrome 时用）。
+//! - `--follow-gate`：假装面板里「浏览器也归门禁管」开着（2026-11-28）—— `welcome` / `status` 带 `gate: true`，
+//!   插件 0.2.1 自己开保护、白名单内换 IP 不拦。不加时 `gate: false`，开关在插件里（0.25.16 那套严格档）。
 //! - `--station <名字>=<来源>`：可以重复。给「查套路免登录」「公开价格」用的假站点（例如 `Fixture=http://127.0.0.1:8080`）。
 //!   账户导入只核对同源与格式，不验证、不保存；公开价格只解析。**这里不打开任何数据库。**
 //! - `--dist <目录>`：浏览器检查页（`probe.html`）从哪读，默认仓库根的 `dist`（先 `npm run build`）。
@@ -482,6 +484,11 @@ async fn main() {
         monitor: true,
         events: Some(Arc::new(|message: &str| say(message))),
         stations: Stations::Fixture(Arc::new(stations.clone())),
+        // `--follow-gate`：假装面板里「浏览器也归门禁管」开着（2026-11-28）。默认关 = 旧的严格基准。
+        follow_gate: {
+            let on = flag("--follow-gate");
+            Arc::new(move || on)
+        },
     };
     let dev = Arc::new(Dev {
         link: Link::new(config),

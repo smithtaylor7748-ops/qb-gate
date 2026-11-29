@@ -247,6 +247,26 @@ pub async fn antigravity_account_attach(into: String, from: String) -> Result<()
         .map_err(|e| GateError::Other(e.to_string()))?
 }
 
+/// 把「未归属」的那份 Hub 登录（升级前就有、认不出主人的那份）归到一条账户（2026-11-28）。
+///
+/// 那一条已经存着 Hub 登录就拒绝 —— 不覆盖登录。见 `qb_accounts::antigravity::hub_slot`。
+#[tauri::command]
+pub async fn antigravity_hub_adopt(id: String) -> Result<()> {
+    let _guard = operations::exclusive().await?;
+    tokio::task::spawn_blocking(move || antigravity_ops::hub_adopt(&id))
+        .await
+        .map_err(|e| GateError::Other(e.to_string()))?
+}
+
+/// 不要「未归属」那份 Hub 登录了：收起来（本机留一份上一份），界面不再提示。
+#[tauri::command]
+pub async fn antigravity_hub_discard() -> Result<()> {
+    let _guard = operations::exclusive().await?;
+    tokio::task::spawn_blocking(antigravity_ops::hub_discard)
+        .await
+        .map_err(|e| GateError::Other(e.to_string()))?
+}
+
 /// 反重力 Hub 的联网额度：档位、AI 积分、5 小时 / 每周四格（2026-09-23 改走跟账户槽位同一套）。
 ///
 /// `refresh = false` 只读「最近一次」，**绝不联网**；`true` 才问 —— 只有使用者点了刷新才传。

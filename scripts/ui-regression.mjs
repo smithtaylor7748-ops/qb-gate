@@ -214,7 +214,16 @@ async function assertFixedAccounts(page, scope) {
     clip: { x: 0, y: 0, width: 72, height: 120 },
     animations: "disabled",
   };
-  const beforeWheel = await page.screenshot(screenshotOptions);
+  // 2026-11-28：刚切到一个账户页时异步数据陆续到达，整页会重绘一次，这一块的抗锯齿边差十来个像素
+  // （0.25.16 就有：反重力页约一半概率撞上，跟滚轮无关）。先等它连着三次截出来一样（页面落定、最多 5 秒），
+  // 再拿滚轮前后比 —— 真的回弹照样拦得住。
+  let beforeWheel = await page.screenshot(screenshotOptions);
+  for (let stable = 0, tries = 0; stable < 2 && tries < 50; tries++) {
+    await page.waitForTimeout(100);
+    const next = await page.screenshot(screenshotOptions);
+    stable = next.equals(beforeWheel) ? stable + 1 : 0;
+    beforeWheel = next;
+  }
   await page.mouse.wheel(0, 700);
   await page.waitForTimeout(80);
   assert.ok(

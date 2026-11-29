@@ -173,6 +173,14 @@ pub async fn settings_save(mut next: settings::Settings) -> Result<settings::Set
             ));
         }
     }
+    // 浏览器那个开关（2026-11-28）：不锁文件，浏览器助手的桥每个心跳（2 秒）重读一次，插件照它开 / 关保护。
+    if before.browser_outside_gate != next.browser_outside_gate {
+        audit::write(if next.browser_outside_gate {
+            "设置：浏览器（浏览器助手）已移出 IP 门禁，插件会自己关掉保护"
+        } else {
+            "设置：浏览器（浏览器助手）已纳回 IP 门禁，已配对的浏览器会自己开启保护"
+        });
+    }
     // 阶段 7 · X7 的两个后台开关：只记一笔，生效时机各自不同（轻量模式下一次关窗口、拉起路由下一次启动）。
     if before.lightweight_on_close != next.lightweight_on_close {
         audit::write(if next.lightweight_on_close {
