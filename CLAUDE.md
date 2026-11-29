@@ -1,6 +1,6 @@
 # 改这个仓库之前先读这里
 
-Chrome 浏览器助手（协议 2，2026-11-14，未发布）：`browser-extension/` 与 `qb-app::browser_link` 只经使用者在面板点出来的一次性认领页配对（不粘贴；认领码 5 分钟、一次性、只在 URL 片段里），保护开启与配对分开。口令按配对 DPAPI 落盘、长期有效，配对之后只交换 HMAC 证明、桥先证明；没配对过不监听任何端口，端口让系统挑、落盘复用、被占用另挑并给「一键重连」，不写死、不扫端口段，不用 Native Messaging / 注册表。多个浏览器资料各连各的（上限 8）。保护只拦受保护的网站，不关全部窗口、不调用全局进程关停；桥只给「放 / 不放 + 原因」：出口变化（含白名单内换 IP）、未知、手动关门、代次变化、过期、面板下线 / 断联一律不放行，异步开启不得覆盖较新的停止；面板正常退出先发 `offline`。线协议只看 DESIGN-NOTES「浏览器助手连接协议（协议 2）」，`/v1/*` 已替换为 410；开发桥 `cargo run -p qb-app --example browser-link-dev` 不碰真实数据、不开数据库，单测同样只用临时目录与假站点。会话仅从当次指定站点导入，后台核验后加密；不接收密码/刷新令牌、不写日志。公开价格匿名读取并按单位、分组、来源版本与5分钟时效接入现有查价，不能成为实扣证据。插件 0.2.0（2026-11-15）：拦截是 declarativeNetRequest **动态规则**（重启仍在）、放行是**会话规则**（重启即无），后台醒来第一件事撤放行；主框架用 block 再由插件切到拦截页，**不许改成 redirect / web_accessible_resources**（固定 ID 会让网页探测到插件）。只认未过期的 `allow`（两个时钟都看），15 秒无消息即断开重连；只有出口变了要使用者点「重新放行」，其余带上次放行的出口自动再核（至少 15 秒退避）。**2026-11-28 起保护跟着面板的 IP 锁**（使用者：「IP 锁没有随插件一起同步到浏览器，还要在浏览器上手动切换」）：设置 `browser_outside_gate` 默认 false = 浏览器归门禁，`browser_link::Config::follow_gate` 读它且要求白名单不空（硬约束 4），`welcome` / 每条 `status` 带 `gate`；插件 0.2.1 见到 `gate:true` 就自己开保护、拒绝手动开关，判定不拿基准比（白名单内换 IP 照样放行、遗留的 `ip_changed` 也自己 rearm）；`gate:false` 把开关交回插件（面板替它开的保护一并关掉，严格基准那套照旧）；见不到 `gate`（旧面板）什么都不动。⛔ 别把「归门禁」做成插件里能暂停的东西：下一条 status 就会改回来，那是两套说法。没有面板管着时：保护默认关、点了「开启保护」才装规则、「暂停保护」即全撤；受保护名单只在插件里（默认 claude.ai / claude.com / anthropic.com / claudeusercontent.com）。扩展 ID `dffmajnemniojfblgfhenndeeelbjgoh` 由 manifest 公钥固定，公开、不作鉴权；插件颜色用 `browser-extension/tokens.css`（面板 tokens.css 的副本，单测逐字节核对）。插件回归 `npm run test:browser-extension`（CI 跑）、真实浏览器 `npm run test:browser-extension:e2e`（只用本机已装 Edge / Chrome 的临时资料目录 + 独立测试桥，不下载浏览器、不碰真实资料）、分发目录 `npm run build:browser-extension`；应用版本号仍到明确出包时才调整。**插件随安装包分发（2026-11-19）**：分发目录是仓库根 `build/browser-extension`（**不许放回 `dist/`**，`vite build` 每次清空它），`tauri.conf.json` 的 `bundle.resources` 装进安装目录 `browser-extension`、`beforeBuildCommand` 先构建插件，`src-tauri/build.rs` 编译时也跑那个脚本（只在内容变了时写、保留修改时间，否则 cargo 每次都重编）；发版另附 `QB-Gate-Browser-Extension.zip`（固定名，进 `SHA256SUMS.txt`，`release.yml` 核 NSIS 脚本里有 `browser-extension\manifest.json`）。面板入口只有「扩展 → 浏览器助手」（`src/features/browser/`，`/extensions/browser-companion`，Ctrl+K 搜「插件」「Chrome」可达）；「中文环境」「执行锁」小窗与查套路只留一句说明 + 跳转（`BrowserCompanionLink`），不再挂配对卡。「打开插件文件夹」位置从 Tauri 资源目录拼（开发版先找仓库 `build/`），找不到照实说找过哪里、下一步怎么做，认文件夹看 manifest 的名字「QB Gate 浏览器助手」。插件里写死的四个叫法（「扩展 → 浏览器助手」「连接浏览器」「一键重连」「打开插件文件夹」）有单测核对，改叫法连插件一起改。评分卡那一格与小窗标题统一叫「中文环境」。
+Chrome 浏览器助手（协议 2，2026-11-14，0.25.16 起）：`browser-extension/` 与 `qb-app::browser_link` 只经使用者在面板点出来的一次性认领页配对（不粘贴；认领码 5 分钟、一次性、只在 URL 片段里），保护开启与配对分开。口令按配对 DPAPI 落盘、长期有效，配对之后只交换 HMAC 证明、桥先证明；没配对过不监听任何端口，端口让系统挑、落盘复用、被占用另挑并给「一键重连」，不写死、不扫端口段，不用 Native Messaging / 注册表。多个浏览器资料各连各的（上限 8）。保护只拦受保护的网站，不关全部窗口、不调用全局进程关停；桥只给「放 / 不放 + 原因」：出口变化（含白名单内换 IP）、未知、手动关门、代次变化、过期、面板下线 / 断联一律不放行，异步开启不得覆盖较新的停止；面板正常退出先发 `offline`。线协议只看 DESIGN-NOTES「浏览器助手连接协议（协议 2）」，`/v1/*` 已替换为 410；开发桥 `cargo run -p qb-app --example browser-link-dev` 不碰真实数据、不开数据库，单测同样只用临时目录与假站点。会话仅从当次指定站点导入，后台核验后加密；不接收密码/刷新令牌、不写日志。公开价格匿名读取并按单位、分组、来源版本与5分钟时效接入现有查价，不能成为实扣证据。插件 0.2.0（2026-11-15）：拦截是 declarativeNetRequest **动态规则**（重启仍在）、放行是**会话规则**（重启即无），后台醒来第一件事撤放行；主框架用 block 再由插件切到拦截页，**不许改成 redirect / web_accessible_resources**（固定 ID 会让网页探测到插件）。只认未过期的 `allow`（两个时钟都看），15 秒无消息即断开重连；只有出口变了要使用者点「重新放行」，其余带上次放行的出口自动再核（至少 15 秒退避）。**2026-11-28 起保护跟着面板的 IP 锁**（使用者：「IP 锁没有随插件一起同步到浏览器，还要在浏览器上手动切换」）：设置 `browser_outside_gate` 默认 false = 浏览器归门禁，`browser_link::Config::follow_gate` 读它且要求白名单不空（硬约束 4），`welcome` / 每条 `status` 带 `gate`；插件 0.2.1 见到 `gate:true` 就自己开保护、拒绝手动开关，判定不拿基准比（白名单内换 IP 照样放行、遗留的 `ip_changed` 也自己 rearm）；`gate:false` 把开关交回插件（面板替它开的保护一并关掉，严格基准那套照旧）；见不到 `gate`（旧面板）什么都不动。⛔ 别把「归门禁」做成插件里能暂停的东西：下一条 status 就会改回来，那是两套说法。没有面板管着时：保护默认关、点了「开启保护」才装规则、「暂停保护」即全撤；受保护名单只在插件里（默认 claude.ai / claude.com / anthropic.com / claudeusercontent.com）。扩展 ID `dffmajnemniojfblgfhenndeeelbjgoh` 由 manifest 公钥固定，公开、不作鉴权；插件颜色用 `browser-extension/tokens.css`（面板 tokens.css 的副本，单测逐字节核对）。插件回归 `npm run test:browser-extension`（CI 跑）、真实浏览器 `npm run test:browser-extension:e2e`（只用本机已装 Edge / Chrome 的临时资料目录 + 独立测试桥，不下载浏览器、不碰真实资料）、分发目录 `npm run build:browser-extension`；应用版本号仍到明确出包时才调整。**插件随安装包分发（2026-11-19）**：分发目录是仓库根 `build/browser-extension`（**不许放回 `dist/`**，`vite build` 每次清空它），`tauri.conf.json` 的 `bundle.resources` 装进安装目录 `browser-extension`、`beforeBuildCommand` 先构建插件，`src-tauri/build.rs` 编译时也跑那个脚本（只在内容变了时写、保留修改时间，否则 cargo 每次都重编）；发版另附 `QB-Gate-Browser-Extension.zip`（固定名，进 `SHA256SUMS.txt`，`release.yml` 核 NSIS 脚本里有 `browser-extension\manifest.json`）。面板入口只有「扩展 → 浏览器助手」（`src/features/browser/`，`/extensions/browser-companion`，Ctrl+K 搜「插件」「Chrome」可达）；「中文环境」「执行锁」小窗与查套路只留一句说明 + 跳转（`BrowserCompanionLink`），不再挂配对卡。「打开插件文件夹」位置从 Tauri 资源目录拼（开发版先找仓库 `build/`），找不到照实说找过哪里、下一步怎么做，认文件夹看 manifest 的名字「QB Gate 浏览器助手」。插件里写死的四个叫法（「扩展 → 浏览器助手」「连接浏览器」「一键重连」「打开插件文件夹」）有单测核对，改叫法连插件一起改。评分卡那一格与小窗标题统一叫「中文环境」。
 
 给接手这个项目的人（以及 AI 助手）看的硬规矩。每一条都是踩出来的，不是推理出来的。
 
@@ -13,11 +13,11 @@ Chrome 浏览器助手（协议 2，2026-11-14，未发布）：`browser-extensi
 
 2026-11-09 依赖漏洞修复：源码构建最低 Rust 为 **1.89**（`rusqlite` 0.41.1 的要求），本机核查工具链 1.98.1，CI 使用 stable。这项构建要求不等于产品发版；`rmcp` / SQLite 依赖更新纳入 0.25.12。
 
-原生 Claude 更新的下载文件必须按任务隔离，不得覆盖官方按版本命名的共享缓存；版本、平台与哈希从官方清单取得。安装器执行前加入 Job，取消/超时先收完本任务进程树，再删文件、恢复执行锁；测试必须断言取消返回时子进程已经退出，不能靠额外轮询掩盖顺序问题。只释放自身内核锁、不删除跨实例锁文件，也不按名称清场其他 Claude 会话。实现见 `install::native_claude` 与 `usecase::install_ops`（2026-11-10，未发布）。
+原生 Claude 更新的下载文件必须按任务隔离，不得覆盖官方按版本命名的共享缓存；版本、平台与哈希从官方清单取得。安装器执行前加入 Job，取消/超时先收完本任务进程树，再删文件、恢复执行锁；测试必须断言取消返回时子进程已经退出，不能靠额外轮询掩盖顺序问题。只释放自身内核锁、不删除跨实例锁文件，也不按名称清场其他 Claude 会话。实现见 `install::native_claude` 与 `usecase::install_ops`（2026-11-10，0.25.14 起）。
 
 补充环境检测（2026-11-10，0.25.14）：使用者明确排除出口变化历史。STUN、代理内核运行规则、ASN 与客户端语言均只在对应按钮点击后运行，结果不进门禁、不落历史；控制接口密钥只用于当次回环请求。WebRTC 的超时 / 不支持 / 错误 / 旧报告必须保持未知，不能因空地址数组判通过；旧 signals / egress 缓存按版本失效，不清其他检测。代理规则按实际顺序和逐层 UDP 能力核对，复杂条件查不清就未知。新联网对象与读取范围同步记在 DISCLAIMER。
 
-Claude 酒馆外部桥仍由使用者提供，不把本机整份桥目录或配置并入仓库。针对已核对内置插件的兼容处理放在 QB 自带启动适配器，仅对这次桥接进程生效；不得扩大成全局停用所有内置插件、放宽未知插件初始化检查或改写用户的 `settings.json`。新增 Python 源码同样参加公开源码扫描，并在 CI 中实际运行隔离回归（2026-11-10，未发布）。
+Claude 酒馆外部桥仍由使用者提供，不把本机整份桥目录或配置并入仓库。针对已核对内置插件的兼容处理放在 QB 自带启动适配器，仅对这次桥接进程生效；不得扩大成全局停用所有内置插件、放宽未知插件初始化检查或改写用户的 `settings.json`。新增 Python 源码同样参加公开源码扫描，并在 CI 中实际运行隔离回归（2026-11-10，0.25.14 起）。
 
 ---
 
@@ -255,7 +255,7 @@ Claude 页曾仍调用全局 `stop_managed(true)`，2026-11-09 改为 `claudeOnl
 
 不提权：以管理员身份跑的 Claude 面板关不掉，照实说原因，不弹 UAC（面板不提权，见 §16.8）。
 
-### IP 巡检间隔（2026-11-09，未发布）
+### IP 巡检间隔（2026-11-09，0.25.12 起）
 
 `Settings.gate_check_interval_secs` 允许 1–30 秒、默认 5 秒，各受管软件共用；IP 锁与门禁设置复用 `GateCheckInterval`。
 只能用专用 `gate_check_interval_save` 改该字段，旧整页 `settings_save` 必须保留当前值，防止过期快照覆盖。
@@ -484,7 +484,7 @@ cargo run -p qb-app --example antigravity-hub-quota -- --account <槽位 id>
     （跟熔断那边记中性一致），整流前那一次也不记。有本机证据的线这一跳**不去拉账单**。
     ⛔ 请求日志弹窗里那张「站点账单口径」的卡（`station_refresh_health` → `route_health`）照旧只看账单 —— 两种口径不混在一张卡上。
 
-#### 选线与分流入口、Codex 请求侧会话修复（2026-11-09，未发布）
+#### 选线与分流入口、Codex 请求侧会话修复（2026-11-09，0.25.12 起）
 
 选线只有三个概念（当前线路 / 备用线路 / 自动选线，2026-11-14，见「智能调度是落盘的承诺」）；「选线与分流」弹窗 2026-11-15 重排成第一屏 + 高级设置，规矩见那一节末尾「界面」。
 自动选线只改变首选与备用的排序，停它不撤销备用名单里的故障备用；容量分流由独立的默认关闭开关控制。
@@ -620,7 +620,7 @@ cargo run -p qb-install --example self-update-check -- --as <上一版> --downlo
 3. **绝不自动加**。这两件事都只在使用者当次点击之后执行，没有定时器、没有启动时触发。
    跟「账户切换只能人工触发」同一类：会改变系统行为的动作，不许自己发生。
 
-### Codex 质量检查与旧 turn-state 接管恢复（2026-11-09，未发布）
+### Codex 质量检查与旧 turn-state 接管恢复（2026-11-09，0.25.12 起）
 
 旧官方 turn-state 的重新开启、按 292 / 332 长度筛选和跨请求注入入口已停用；**不要根据历史 0.24.0 设计重新开放**。
 官方 `openai/codex` 固定提交 `27fcd7cbedd7efd63fd704bd01a0cfe1d7b85a26`，`codex-rs/core/src/client.rs` 第 333–343 行
@@ -679,7 +679,7 @@ CLI `reasoning_output_tokens` 与 Responses 详情字段分别解析，缺失保
 
 2026-11-09 的「复制中转连接」是独立的 SillyTavern 原生连接，不是官方 CLI 桥接的凭据回退。地址由实际本机路由生成：GPT 复制 `/codex/v1`，Google 复制 `/gemini` 并提示口令填 `Proxy Password`（SillyTavern 自己追加 `/v1beta`）。必须匹配有 Key、协议兼容的真实中转 `Route`，官方 Codex 识别路径不能充当中转就绪状态。复制不改酒馆设置、不起进程；本机 HTTP 模拟测试不等于真人账户端到端验证。
 
-2026-11-09 未发布新增「反重力原生桥接」：代码在 `crates/qb-app/src/usecase/antigravity_native_bridge.rs` 与其 `protocol.rs`，界面在反重力的 Gemini 桥接设置内独立展示。它与上面的 Gemini CLI 桥是两条实现，不能把 CLI「桥接不读凭据」的说明套给原生桥。
+2026-11-09（0.25.12）新增「反重力原生桥接」：代码在 `crates/qb-app/src/usecase/antigravity_native_bridge.rs` 与其 `protocol.rs`，界面在反重力的 Gemini 桥接设置内独立展示。它与上面的 Gemini CLI 桥是两条实现，不能把 CLI「桥接不读凭据」的说明套给原生桥。
 
 - **默认不选账户、不选模型、不启动。** 打开界面或切换选择只读本机；点「读取此账户模型」或「启动原生桥与酒馆」才查询明确选择的一个 IDE 槽位。不能遍历账户查询，不能因账户页激活项变化偷偷改来源。
 - **只支持反重力 IDE 登录来源。** Hub 和 Gemini CLI 不因同邮箱视为兼容。复用本机 IDE 状态库令牌与现有 Google 内存刷新，不写回 IDE，不把官方令牌或 OAuth 客户端标识放进配置、前端、日志。刷新标识仍从本机官方客户端读取。
