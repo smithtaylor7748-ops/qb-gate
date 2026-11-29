@@ -1,4 +1,4 @@
-import { usePlatform } from "../lib/platform";
+import { useIsMac, usePlatform } from "../lib/platform";
 import { useEffect, useState } from "react";
 import { NavLink, useParams } from "react-router-dom";
 import {
@@ -340,6 +340,9 @@ function AutostartRow() {
  * 查到新版就喊全局那一份更新弹窗（`openUpdateDialog`），这里不另挂一个。
  */
 function UpdateLine() {
+  // Mac 预览版不自动检查更新（后端在 macOS 上也不联网，见 `src-tauri/src/update.rs` 的 `check`）。
+  // 读数没到时按 Windows 显示，跟并线前一样。
+  const isMac = useIsMac();
   const [status, setStatus] = useState<UpdateStatus>();
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string>();
@@ -375,6 +378,26 @@ function UpdateLine() {
         minute: "2-digit",
       })
     : null;
+  if (isMac) {
+    return (
+      <div className="qb-setting-row">
+        <span>
+          <strong>
+            当前版本 {status?.current_version ?? packageInfo.version}
+          </strong>
+          <small>
+            Mac 预览版不自动检查更新：有新版时，到 GitHub 的发布页下载 Mac
+            的包。
+          </small>
+        </span>
+        <span className="qb-inline-actions">
+          <ExternalLink href="https://github.com/smithtaylor7748-ops/qb-gate/releases">
+            去下载页
+          </ExternalLink>
+        </span>
+      </div>
+    );
+  }
   const line = !status
     ? "正在读取…"
     : status.update_available && latest

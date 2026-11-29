@@ -106,7 +106,26 @@ pub fn status() -> UpdateStatus {
 ///
 /// `manual = false` 是启动时那一次：设置里关了「启动时检查更新」就**一个请求都不发**，
 /// 原样返回内存里的状态。`manual = true` 是设置页的「检查更新」，不看那个开关。
+///
+/// **macOS 一律不问**（2026-11-29 使用者定的）：`releases/latest` 指的是 Windows 稳定版，
+/// Mac 预览版去问只会读到 Windows 的版本号，提示「有新版」、点了又因为没有 Mac 的包而失败。
+/// 所以 Mac 上启动和手动都不联网，原样返回内存里的状态（`latest` 一直是 `None`，不会弹更新窗）；
+/// 设置页在 Mac 上换成「去下载页」。等 Mac 转正式版、两个平台进同一个发布，再改成读 Mac 自己的清单。
 pub async fn check(manual: bool) -> UpdateStatus {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = manual;
+        status()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        check_github(manual).await
+    }
+}
+
+/// [`check`] 在 Windows 上的那一半：原样就是 0.25.17 的 `check`。
+#[cfg(not(target_os = "macos"))]
+async fn check_github(manual: bool) -> UpdateStatus {
     if !manual && !settings::load().update_check_on_start {
         return status();
     }

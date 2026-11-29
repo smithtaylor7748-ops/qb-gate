@@ -3,6 +3,7 @@
 ## 未发布
 
 - **Mac 线并进主线**：Mac 线（`a965a52` 到 `dc5d115`）的改动并入主线，以后同一份代码同时出 Windows 安装包与 Mac 预览包。平台差异用条件编译（Rust）和平台能力判断（前端）隔开，Windows 的行为、文字与安装包、`update.json` 文件名都不变；Mac 线对公共代码的修正凡会改变 Windows 判定的，只在 Mac 上启用。主线 0.25.13～0.25.17 的功能（Claude 酒馆 `claude-fable-5-2`、外部桥插件兼容、一键关闭按结果判成败、浏览器助手等）随之进入 Mac 源码，尚未在 Mac 上实测；只对 Windows 有意义的（系统执行锁、注册表与防火墙相关项）在 Mac 上照旧不显示，反重力 Hub 按账户换登录在 Mac 上暂不起作用（见已知限制）。CI：`macos.yml` / `macos-core.yml` 改为与 `ci.yml` 同样在推送与 PR 时运行；`release.yml` 不变，Mac 仍只发 `macos-v<版本>-preview.N` 预发布，不成为 latest。未出包，版本号不变。
+- **Mac 预览版不再自动检查更新**：`releases/latest` 指的是 Windows 稳定版，Mac 去问只会读到 Windows 的版本号、提示有新版又下不了。现在 Mac 上启动和手动都不联网，设置页的「软件更新」那一行换成「去下载页」；Windows 的检查更新照旧。
 
 ## 0.25.17 — 2026-11-28
 
