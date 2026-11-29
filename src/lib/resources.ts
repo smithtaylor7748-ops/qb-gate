@@ -15,6 +15,14 @@ import { DEMO_ENABLED } from "./demo";
 import { peek, res } from "./store";
 import { runScan } from "./signals";
 
+/**
+ * 只用来挑本地缓存的版本号，不拿来判断任何安全能力（那些看 `platform_capabilities`）。
+ * Mac 预览版的旧报告缓存用的是另一套版本号（egress 2，dns / signals / checkup 1），
+ * 照搬 Windows 的号会把 Mac 旧格式的报告当新的读回来；Windows 的 WebView2 永远走主线原值。
+ */
+const MAC_WEBVIEW =
+  typeof navigator !== "undefined" && /Macintosh/.test(navigator.userAgent);
+
 export const R = {
   /** 出口 IP。全项目就这一处探测，Home / Purity / IpLock / Environment 共用。 */
   ip: res(() => api.probeIp(), { staleMs: 60_000, auto: false }),
@@ -70,7 +78,7 @@ export const R = {
     auto: false,
     persist: true,
     // 旧 WebRTC 结果没有采集状态，不能继续展示为已通过。
-    persistVersion: 1,
+    persistVersion: MAC_WEBVIEW ? 2 : 1,
   }),
 
   /**
@@ -79,7 +87,11 @@ export const R = {
    * `persist` 是必须的：不留的话面板一重启，综合评分里这 25 分就回到
    * 「未检测」—— 昨天测过也白测，而重测要再等六秒。
    */
-  dns: res(() => api.probeDns(), { auto: false, persist: true }),
+  dns: res(() => api.probeDns(), {
+    auto: false,
+    persist: true,
+    ...(MAC_WEBVIEW ? { persistVersion: 1 } : {}),
+  }),
 
   /**
    * 中文环境识别。纯本地计算，但 `runScan()` 是串行 `for await`，
@@ -98,7 +110,11 @@ export const R = {
    * 演示模式下自动跑一次 —— 截图脚本点不了按钮，而一张「还没体检过」的空卡片
    * 说明不了这个功能在查什么。正式构建里 `DEMO_ENABLED` 是编译期常量 false。
    */
-  checkup: res(() => api.checkupScan(), { auto: DEMO_ENABLED, persist: true }),
+  checkup: res(() => api.checkupScan(), {
+    auto: DEMO_ENABLED,
+    persist: true,
+    ...(MAC_WEBVIEW ? { persistVersion: 1 } : {}),
+  }),
 
   /**
    * 环境变量清理（阶段 7 · X5）的列表与备份。读注册表两处 + 一个目录，便宜；只在清理弹窗打开时有人订，

@@ -40,8 +40,12 @@ pub async fn managed_rollback(which: install::managed::App, version: String) -> 
     let msg = install::versions::rollback(&dir, which, &version, current.as_ref())?;
     // 换上来的那份此刻是从版本库拷过来的，ACL 跟着源文件走 —— 必须重锁一遍，
     // 否则回滚等于顺手把门禁摘了。
-    let n = gate::lock_all()?;
-    Ok(format!("{msg}，已重新上锁 {n} 个副本"))
+    let n = gate::lock_for_managed()?;
+    if cfg!(target_os = "macos") {
+        Ok(format!("{msg}；受管启动仍需通过 IP 检查"))
+    } else {
+        Ok(format!("{msg}，已重新上锁 {n} 个副本"))
+    }
 }
 
 // ------------------------------------------------------------------ 环境
@@ -710,6 +714,10 @@ pub async fn relocate_run(
     state: tauri::State<'_, AppState>,
 ) -> Result<RelocateReport> {
     use install::managed;
+    if cfg!(target_os = "macos") && (product_of_key(&which).is_some() || which == "claude-desktop")
+    {
+        return Err(GateError::Other("macOS 桌面应用请在 Finder 中管理 .app；面板不使用 Windows 安装器或目录联结点迁移应用。".into()));
+    }
     let _guard = operations::exclusive().await?;
     let new = std::path::PathBuf::from(path.trim());
     {
@@ -830,6 +838,11 @@ pub async fn relocate_run(
 /// 联结点指向的地方已经空了（卸载后留下的）就只是把它收掉。
 #[tauri::command]
 pub async fn relocate_desktop_restore(state: tauri::State<'_, AppState>) -> Result<RelocateReport> {
+    if cfg!(target_os = "macos") {
+        return Err(GateError::Other(
+            "macOS 不需要还原 Windows 桌面端目录联结点；请在 Finder 中管理 Claude.app。".into(),
+        ));
+    }
     let _guard = operations::exclusive().await?;
     let local = local_dir();
     let link = local.join(install::relocate::DESKTOP_DIR);
@@ -852,6 +865,11 @@ pub async fn relocate_desktop_restore(state: tauri::State<'_, AppState>) -> Resu
 /// Codex 桌面端是 MSIX：面板不搬，只打开 Windows 的「已安装的应用」页并给一句怎么做。
 #[tauri::command]
 pub fn codex_desktop_move_settings() -> Result<String> {
+    if cfg!(target_os = "macos") {
+        return Err(GateError::Other(
+            "macOS 请在 Finder 的「应用程序」中管理 Codex.app。".into(),
+        ));
+    }
     std::process::Command::new("explorer.exe")
         .arg("ms-settings:appsfeatures")
         .spawn()

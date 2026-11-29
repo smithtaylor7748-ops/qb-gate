@@ -109,6 +109,7 @@ pub fn winget_id(product: Product) -> &'static str {
 ///
 /// ⚠ `/mergetasks=!runcode` 是**不要装完就启动**。少了它，静默安装会在后台把 IDE 拉起来，
 /// 而面板紧接着要上锁 —— 上锁时它正跑着，于是「装完之后门禁没生效」而没人说得清为什么。
+#[cfg(any(windows, test))]
 fn silent_args(product: Product) -> &'static [&'static str] {
     match product {
         Product::Hub => &["/S"],
@@ -430,6 +431,9 @@ pub async fn install(
     force: bool,
     rep: &dyn ProgressSink,
 ) -> Result<Outcome> {
+    if cfg!(target_os = "macos") {
+        return Err(GateError::Other("macOS 请从 https://antigravity.google/download 安装官方应用到「应用程序」；面板不运行 Windows 安装器。".into()));
+    }
     let mut log = Vec::new();
     let arch = Arch::current();
 
@@ -544,6 +548,11 @@ pub async fn install_to(
     dir: &Path,
     rep: &dyn ProgressSink,
 ) -> Result<Vec<String>> {
+    if cfg!(target_os = "macos") {
+        return Err(GateError::Other(
+            "macOS 不支持通过 Windows 安装器迁移 Antigravity，请在 Finder 中管理官方 .app。".into(),
+        ));
+    }
     let mut log = Vec::new();
     let old = product.dir(&local_dir());
     rep.phase(1, "查官网上的最新版本");

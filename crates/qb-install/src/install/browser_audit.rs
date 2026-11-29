@@ -315,6 +315,9 @@ fn scan_profile(profile: &std::path::Path) -> Vec<Extension> {
 pub fn audit() -> Audit {
     let chrome = super::chrome::chrome_exe();
     let mut unchecked = Vec::new();
+    if !cfg!(windows) {
+        unchecked.push("当前平台未读取 Chrome 管理策略；WebRTC / DoH 策略状态未知，不代表未配置。请在 chrome://policy 核对。".into());
+    }
 
     let profiles = super::chrome::chrome_profiles();
     if profiles.is_empty() {
@@ -438,6 +441,9 @@ if (Test-Path -LiteralPath $path) {{
 }
 
 fn set_backed_up(name: &str, next: &str) -> Result<()> {
+    if !cfg!(windows) {
+        return Err(GateError::Other("浏览器注册表策略修复只支持 Windows；macOS 请在 Chrome 设置中配置并在 chrome://policy 核对。".into()));
+    }
     if let Some(p) = read_policy(name) {
         if p.scope == Scope::Machine && p.value != next {
             return Err(GateError::Other(
@@ -466,6 +472,11 @@ fn set_backed_up(name: &str, next: &str) -> Result<()> {
 }
 
 fn restore_policy(name: &str, written: &str) -> Result<()> {
+    if !cfg!(windows) {
+        return Err(GateError::Other(
+            "浏览器注册表策略撤销只支持 Windows。".into(),
+        ));
+    }
     let path = backup_path(name);
     let bytes = crate::config_io::read_optional(&path)?.ok_or_else(|| {
         GateError::Other("没有本面板保存的策略原值，不撤销其他程序设置的策略".into())

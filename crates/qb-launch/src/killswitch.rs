@@ -165,7 +165,11 @@ pub fn classify(
 
     // ③ npm 装的 Claude Code：node.exe / bun.exe **并且**命令行指进那个包。
     //    光是 node.exe 满地都是（共用的酒馆就是一个），这一条仍然要两样都有。
-    if p.name.eq_ignore_ascii_case("node.exe") || p.name.eq_ignore_ascii_case("bun.exe") {
+    //    macOS 上的可执行文件名不带 .exe（`node` / `bun`）。
+    if p.name.eq_ignore_ascii_case("node.exe")
+        || p.name.eq_ignore_ascii_case("bun.exe")
+        || (cfg!(target_os = "macos") && (p.name == "node" || p.name == "bun"))
+    {
         if let Some(cmd) = &p.cmdline {
             let c = cmd.to_lowercase().replace('/', "\\");
             if c.contains("\\node_modules\\@anthropic-ai\\claude-code\\") {
@@ -176,7 +180,10 @@ pub fn classify(
 
     // ④ 宁可错杀（2026-11-13）：名字就叫 claude.exe —— 签名读不出（正在更新、被占着、
     //    以管理员身份跑所以路径都读不到）原来一律放过；或者文件在 Claude 桌面端的安装目录里。
-    if p.name.eq_ignore_ascii_case("claude.exe") {
+    //    macOS 上叫 `claude`（CLI）或 `Claude`（桌面端主程序）。
+    if p.name.eq_ignore_ascii_case("claude.exe")
+        || (cfg!(target_os = "macos") && p.name.eq_ignore_ascii_case("claude"))
+    {
         return Some(Evidence::NameOrLocation);
     }
     if let Some(path) = p.path.as_deref() {
@@ -384,6 +391,7 @@ fn refresh_identities(targets: Vec<KillTarget>) -> Vec<KillTarget> {
 ///
 /// 反重力那五个名字是 0.26.0 补的（Hub 主程序、IDE 主程序与第三方壳留下的 original、
 /// 两个语言服务器）。名字只用来缩小枚举范围，判定看的是路径（`install::antigravity::product_of`）。
+#[cfg(any(windows, test))]
 const SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
 
@@ -494,7 +502,93 @@ async fn enumerate() -> Result<Snapshot> {
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(any(target_os = "macos", test))]
+fn macos_claude_candidate(
+    path: &std::path::Path,
+    installed: &std::collections::BTreeSet<std::path::PathBuf>,
+) -> bool {
+    matches!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some("claude" | "Claude")
+    ) || installed.contains(path)
+}
+
+#[cfg(target_os = "macos")]
+async fn enumerate() -> Result<Snapshot> {
+    let processes = qb_platform::macos::processes()?;
+    // proc_pidpath resolves ~/.local/bin/claude to a version-named native binary.
+    // Inventory membership only selects candidates; the signature remains the evidence.
+    let installed = crate::install::inventory::scan(&crate::install::inventory::Roots::current())
+        .into_iter()
+        .filter_map(|item| std::fs::canonicalize(item.path).ok())
+        .collect();
+    let mut self_chain = Vec::new();
+    let mut next = std::process::id();
+    while next != 0 && !self_chain.contains(&next) {
+        self_chain.push(next);
+        next = processes
+            .iter()
+            .find(|p| p.pid == next)
+            .map(|p| p.ppid)
+            .unwrap_or(0);
+    }
+    // 整张进程树：宁可错杀，Claude 拉起的子孙一起收（见 `descendants`）。
+    // 创建时间与 `ProcessInfo.created` 同一个时钟，「孩子比父亲晚」的比较照样成立。
+    let tree = processes
+        .iter()
+        .map(|p| TreeRow {
+            pid: p.pid,
+            ppid: p.ppid,
+            name: p
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string(),
+            path: Some(p.path.display().to_string()),
+            created: p.created,
+        })
+        .collect();
+    let mut procs = Vec::new();
+    for p in processes {
+        let name = p
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        let claude_candidate = macos_claude_candidate(&p.path, &installed);
+        let relevant = claude_candidate
+            || name == "node"
+            || name == "bun"
+            || p.cmdline.contains("bridge.py")
+            || p.path.to_string_lossy().contains("Antigravity");
+        if !relevant {
+            continue;
+        }
+        let signer = if claude_candidate {
+            qb_platform::signature::signer_of(&p.path).await
+        } else {
+            None
+        };
+        procs.push(RawProcess {
+            created: p.created,
+            pid: p.pid,
+            ppid: p.ppid,
+            name,
+            path: Some(p.path.display().to_string()),
+            cmdline: Some(p.cmdline),
+            signer,
+        });
+    }
+    Ok(Snapshot {
+        self_chain,
+        procs,
+        tree,
+    })
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 async fn enumerate() -> Result<Snapshot> {
     Ok(Snapshot::default())
 }
@@ -625,6 +719,7 @@ pub fn describe_failures(failed: &[(u32, String)]) -> String {
 /// 脚本里**一个双引号都没有**：它整段作为 `-Command` 的参数传过去，双引号要经过
 /// 一轮命令行转义，Windows PowerShell 5.1 在这一步上有过把引号吃掉的前科。
 /// 所以不用 `-Filter "Name='…'"`，改成在管道里按名字筛。
+#[cfg(any(windows, test))]
 const DESKTOP_SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
 $names = @('claude.exe', 'Update.exe')
@@ -690,7 +785,17 @@ pub fn desktop_processes() -> Result<Vec<(u32, String)>> {
     parse_desktop_rows(&stdout, dirs::data_local_dir().as_deref())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn desktop_processes() -> Result<Vec<(u32, String)>> {
+    let local = dirs::data_local_dir();
+    Ok(qb_platform::macos::processes()?
+        .into_iter()
+        .filter(|p| crate::install::inventory::is_desktop_process_path(&p.path, local.as_deref()))
+        .map(|p| (p.pid, p.path.display().to_string()))
+        .collect())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn desktop_processes() -> Result<Vec<(u32, String)>> {
     Ok(Vec::new())
 }
@@ -732,7 +837,34 @@ pub fn close_desktop() -> Result<usize> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn close_desktop() -> Result<usize> {
+    let local = dirs::data_local_dir();
+    let processes: Vec<_> = qb_platform::macos::processes()?
+        .into_iter()
+        .filter(|p| crate::install::inventory::is_desktop_process_path(&p.path, local.as_deref()))
+        .collect();
+    // 一批下结束指令、一起等退出（跟 `kill_targets` 同一条路）：原来逐个等，
+    // 一个没关掉就提前返回，后面的桌面端进程连信号都收不到。
+    let batch: Vec<(u32, u64)> = processes.iter().map(|p| (p.pid, p.created)).collect();
+    let mut closed = 0usize;
+    let mut last_err = None;
+    for (pid, result) in crate::sessions::terminate_verified_many(&batch) {
+        match result {
+            Ok(()) => closed += 1,
+            Err(e) => last_err = Some(format!("PID {pid}：{e}")),
+        }
+    }
+    // 有一个没关掉，桌面端就可能还开着 —— 必须报出去，不能拿「关掉了 N 个」盖过去。
+    match last_err {
+        Some(e) => Err(GateError::Other(format!(
+            "关掉了 {closed} 个桌面端进程，但还有没关掉的：{e}"
+        ))),
+        None => Ok(closed),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn close_desktop() -> Result<usize> {
     Ok(0)
 }
@@ -898,7 +1030,7 @@ async fn execute_scoped(scope: Scope) -> Result<KillReport> {
     let mut report = preview_in(scope).await?;
     kill_targets(&mut report).await;
     if scope == Scope::Everything {
-        report.relocked = crate::gate::lock_all()?;
+        report.relocked = crate::gate::lock_for_managed()?;
     }
     Ok(report)
 }
@@ -1463,7 +1595,11 @@ mod tests {
     #[test]
     fn roles_tell_desktop_from_code() {
         let local = std::path::Path::new(r"C:\Users\me\AppData\Local");
-        let roaming = std::path::Path::new(r"C:\Users\me\AppData\Roaming");
+        let roaming = if cfg!(windows) {
+            std::path::Path::new(r"C:\Users\me\AppData\Roaming")
+        } else {
+            std::path::Path::new("/Users/me/Library/Application Support")
+        };
         let at = |path: &str| RawProcess {
             created: 1,
             pid: 1,
@@ -1482,16 +1618,32 @@ mod tests {
             )
         };
 
+        #[cfg(windows)]
         assert_eq!(
             role(r"C:\Users\me\AppData\Local\AnthropicClaude\app-1.49585.0\claude.exe"),
             Role::Desktop
         );
         // 桌面端 Code 页拉起的会话归桌面端。
+        let desktop_cli = if cfg!(windows) {
+            r"C:\Users\me\AppData\Roaming\Claude\claude-code\2.1.266\claude.exe".to_string()
+        } else {
+            roaming
+                .join("Claude")
+                .join("claude-code")
+                .join("2.1.266")
+                .join(crate::install::managed::App::ClaudeCode.exe_name())
+                .display()
+                .to_string()
+        };
+        assert_eq!(role(&desktop_cli), Role::Desktop);
         assert_eq!(
-            role(r"C:\Users\me\AppData\Roaming\Claude\claude-code\2.1.266\claude.exe"),
-            Role::Desktop
+            role(if cfg!(windows) {
+                r"C:\Users\me\.local\bin\claude.exe"
+            } else {
+                "/Users/me/.local/bin/claude"
+            }),
+            Role::Code
         );
-        assert_eq!(role(r"C:\Users\me\.local\bin\claude.exe"), Role::Code);
 
         let bridge = proc("python.exe", Some("x"), None);
         assert_eq!(
@@ -1511,6 +1663,7 @@ mod tests {
 
     // ------------------------------------------------------- 桌面端进程
 
+    #[cfg(windows)]
     #[test]
     fn desktop_rows_are_filtered_in_rust_not_in_the_script() {
         let local = std::path::Path::new(r"C:\Users\Demo'Quote\AppData\Local");
@@ -1540,6 +1693,49 @@ mod tests {
     }
 
     #[test]
+    fn version_named_native_cli_is_inspected_but_inventory_alone_never_authorizes_killing() {
+        use std::{collections::BTreeSet, path::PathBuf};
+        let path = PathBuf::from("/Users/fixture/.local/share/claude/versions/2.1.322");
+        let installed = BTreeSet::from([path.clone()]);
+        assert!(macos_claude_candidate(&path, &installed));
+        assert!(!macos_claude_candidate(
+            &PathBuf::from("/tmp/2.1.322"),
+            &installed
+        ));
+        let mut process = RawProcess {
+            path: Some(path.to_string_lossy().into_owned()),
+            name: "2.1.322".into(),
+            ..Default::default()
+        };
+        assert_eq!(classify(&process, DD, None), None);
+        process.signer = Some("Anthropic".into());
+        assert_eq!(
+            classify(&process, DD, None),
+            Some(Evidence::AnthropicSigned)
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_desktop_profile_lookalikes_remain_independent_cli_processes() {
+        let roaming = std::path::Path::new("/Users/Test/Library/Application Support");
+        for relative in [
+            "Claude Code/claude-code/2.1.322/claude",
+            "Claude/other/claude",
+            "Claude-other/other/claude",
+        ] {
+            let process = RawProcess {
+                path: Some(roaming.join(relative).display().to_string()),
+                ..Default::default()
+            };
+            assert_eq!(
+                role_of(&process, Evidence::AnthropicSigned, None, Some(roaming)),
+                Role::Code
+            );
+        }
+    }
+
+    #[test]
     fn desktop_script_uses_the_51_safe_json_form() {
         let call = DESKTOP_SCRIPT
             .lines()
@@ -1557,7 +1753,18 @@ mod tests {
     /// 而别的 IDE 也有叫 `language_server.exe` 的东西。
     #[test]
     fn antigravity_is_recognised_by_install_directory_only() {
+        use crate::install::antigravity::Product;
         let local = std::path::Path::new(r"C:\Users\me\AppData\Local");
+        let hub_dir = Product::Hub.dir(local);
+        let ide_dir = Product::Ide.dir(local);
+        // Windows 上照旧用 0.25.17 的原样路径；macOS 用 .app 包里的对应位置。
+        let pick = |win: &str, mac: std::path::PathBuf| {
+            if cfg!(windows) {
+                win.to_string()
+            } else {
+                mac.display().to_string()
+            }
+        };
         let mk = |path: &str, name: &str, signer: Option<&str>| RawProcess {
             pid: 42,
             name: name.into(),
@@ -1567,7 +1774,10 @@ mod tests {
             ..Default::default()
         };
         let hub = mk(
-            r"C:\Users\me\AppData\Local\Programs\antigravity\Antigravity.exe",
+            &pick(
+                r"C:\Users\me\AppData\Local\Programs\antigravity\Antigravity.exe",
+                Product::Hub.launcher(local),
+            ),
             "Antigravity.exe",
             Some("CN=Google LLC"),
         );
@@ -1581,7 +1791,10 @@ mod tests {
         );
         // 语言服务器没签名也算。
         let ls = mk(
-            r"C:\Users\me\AppData\Local\Programs\antigravity\resources\bin\language_server.exe",
+            &pick(
+                r"C:\Users\me\AppData\Local\Programs\antigravity\resources\bin\language_server.exe",
+                hub_dir.join("Contents/Resources/bin/language_server_macos_arm"),
+            ),
             "language_server.exe",
             None,
         );
@@ -1591,7 +1804,10 @@ mod tests {
         );
         // IDE 目录下第三方壳留下的 original 也算。
         let orig = mk(
-            r"C:\Users\me\AppData\Local\Programs\Antigravity IDE\Antigravity IDE.original.exe",
+            &pick(
+                r"C:\Users\me\AppData\Local\Programs\Antigravity IDE\Antigravity IDE.original.exe",
+                ide_dir.join("Contents/MacOS/Antigravity IDE"),
+            ),
             "Antigravity IDE.original.exe",
             Some("CN=Google LLC"),
         );
@@ -1601,11 +1817,26 @@ mod tests {
         );
         // 别处的同名文件不算 —— 不按名字认。
         let other = mk(
-            r"C:\Users\me\AppData\Local\Programs\Windsurf\language_server.exe",
+            &pick(
+                r"C:\Users\me\AppData\Local\Programs\Windsurf\language_server.exe",
+                hub_dir
+                    .with_file_name("Windsurf.app")
+                    .join("language_server.exe"),
+            ),
             "language_server.exe",
             None,
         );
         assert_eq!(classify(&other, DD, Some(local)), None);
+        let sibling = hub_dir.with_file_name(format!(
+            "{}-copy",
+            hub_dir.file_name().unwrap().to_string_lossy()
+        ));
+        let lookalike = mk(
+            &sibling.join("language_server.exe").display().to_string(),
+            "language_server.exe",
+            None,
+        );
+        assert_eq!(classify(&lookalike, DD, Some(local)), None);
         // 不知道根目录就认不出（宁可放过）。
         assert_eq!(classify(&hub, DD, None), None);
     }
@@ -1627,12 +1858,21 @@ mod tests {
             t(
                 1,
                 Role::Antigravity,
-                r"C:\Users\me\AppData\Local\Programs\antigravity\Antigravity.exe",
+                &if cfg!(windows) {
+                    r"C:\Users\me\AppData\Local\Programs\antigravity\Antigravity.exe".to_string()
+                } else {
+                    Product::Hub.launcher(local).display().to_string()
+                },
             ),
             t(
                 2,
                 Role::Antigravity,
-                r"C:\Users\me\AppData\Local\Programs\Antigravity IDE\Antigravity IDE.exe",
+                &if cfg!(windows) {
+                    r"C:\Users\me\AppData\Local\Programs\Antigravity IDE\Antigravity IDE.exe"
+                        .to_string()
+                } else {
+                    Product::Ide.launcher(local).display().to_string()
+                },
             ),
             t(
                 3,

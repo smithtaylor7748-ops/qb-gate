@@ -31,6 +31,7 @@ pub struct CodexDesktopProcess {
 
 /// PowerShell 那边交回来的原样一条：命令行在 Rust 里解析（可测），**不往界面送**。
 #[derive(Deserialize)]
+#[cfg(any(not(target_os = "macos"), test))]
 struct RawInventory {
     executable: Option<String>,
     version: Option<String>,
@@ -38,6 +39,7 @@ struct RawInventory {
     processes: Vec<RawProcess>,
 }
 #[derive(Deserialize)]
+#[cfg(any(not(target_os = "macos"), test))]
 struct RawProcess {
     pid: u32,
     started: String,
@@ -45,6 +47,7 @@ struct RawProcess {
     command_line: Option<String>,
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 const INVENTORY: &str = r#"
 $ErrorActionPreference = 'Stop'
 $pkg = Get-AppxPackage -Name OpenAI.Codex | Where-Object { $_.PackageFamilyName -eq 'OpenAI.Codex_2p2nqsd0c76g0' } | Sort-Object Version -Descending | Select-Object -First 1
@@ -60,6 +63,42 @@ if ($exe) { $processes = @(Get-CimInstance Win32_Process | Where-Object { $_.Exe
 @{ executable = $exe; version = $(if ($pkg) { [string]$pkg.Version } else { $null }); processes = @($processes) } | ConvertTo-Json -Compress -Depth 4
 "#;
 
+#[cfg(target_os = "macos")]
+pub fn detect() -> Result<CodexDesktop> {
+    let Some(executable) = super::macos_install::executable("Codex") else {
+        return Ok(CodexDesktop::default());
+    };
+    let matching: Vec<_> = qb_platform::macos::processes()?
+        .into_iter()
+        .filter(|p| p.path == executable)
+        .collect();
+    let running = !matching.is_empty();
+    let state = qb_foundation::paths::state_dir();
+    let home = dirs::home_dir().unwrap_or_default();
+    let processes = matching
+        .into_iter()
+        .filter_map(|p| {
+            let profile = main_profile_args(&p.argv)?;
+            let ours = profile
+                .as_deref()
+                .is_some_and(|dir| is_panel_profile(dir, &state, &home));
+            Some(CodexDesktopProcess {
+                pid: p.pid,
+                started: p.created.to_string(),
+                profile,
+                ours,
+            })
+        })
+        .collect();
+    Ok(CodexDesktop {
+        executable: Some(executable.display().to_string()),
+        version: super::macos_install::version("Codex"),
+        running,
+        processes,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn detect() -> Result<CodexDesktop> {
     let out = crate::process::powershell_std(INVENTORY).output()?;
     if !out.status.success() {
@@ -78,6 +117,7 @@ pub fn detect() -> Result<CodexDesktop> {
 /// `running` 看的是**全部**进程（包括读不出命令行的）—— 「查不到」不许降级成「没有」（§7.17）；
 /// `processes` 只列主进程。命令行读不出来的（比如以管理员跑的那份）当成主进程、默认资料、
 /// 不是面板的：宁可多报一个窗口，也不把一份认不出来的当成自己的去关。
+#[cfg(any(not(target_os = "macos"), test))]
 fn summarize(raw: RawInventory, state_dir: &Path, home: &Path) -> CodexDesktop {
     let running = !raw.processes.is_empty();
     let processes = raw
@@ -144,6 +184,10 @@ fn split_command_line(line: &str) -> Vec<String> {
 /// 返回 `None` = 子进程；`Some(None)` = 主进程、默认资料；`Some(Some(dir))` = 主进程、指定资料。
 pub fn main_profile(command_line: &str) -> Option<Option<String>> {
     let args = split_command_line(command_line);
+    main_profile_args(&args)
+}
+
+fn main_profile_args(args: &[String]) -> Option<Option<String>> {
     if args.iter().skip(1).any(|a| a.starts_with("--type=")) {
         return None;
     }
@@ -165,6 +209,9 @@ pub fn main_profile(command_line: &str) -> Option<Option<String>> {
 }
 
 fn normalize_dir(p: &str) -> String {
+    if cfg!(target_os = "macos") {
+        return p.trim().trim_matches('"').trim_end_matches('/').to_string();
+    }
     p.trim()
         .trim_matches('"')
         .replace('/', "\\")
@@ -182,7 +229,8 @@ pub fn is_panel_profile(profile: &str, state_dir: &Path, home: &Path) -> bool {
     let p = normalize_dir(profile);
     let root = normalize_dir(&state_dir.display().to_string());
     let fallback = normalize_dir(&home.join(".codex").join("desktop").display().to_string());
-    (!root.is_empty() && p.starts_with(&(root + "\\"))) || p == fallback
+    let separator = if cfg!(target_os = "macos") { "/" } else { "\\" };
+    (!root.is_empty() && p.starts_with(&(root + separator))) || p == fallback
 }
 
 fn quote(s: &str) -> String {
@@ -243,6 +291,11 @@ pub fn registration_repair_message() -> String {
 /// `0x80073D28`。这跟 §7.41 里官方沙箱初始化要提权是同一类：本机安装态修复，
 /// 不是账号或接口问题，也不能靠换 API Key 绕过。
 pub fn repair_registration() -> Result<()> {
+    if cfg!(target_os = "macos") {
+        return Err(GateError::Other(
+            "macOS 无需 Microsoft Store 注册修复；请重新安装官方 Codex.app。".into(),
+        ));
+    }
     // 提权子进程里跑的注册命令：成功 exit 0，失败 exit 1。
     let inner = format!(
         "try {{ Add-AppxPackage -RegisterByFamilyName -MainPackage {PACKAGE_FAMILY} -ErrorAction Stop; exit 0 }} catch {{ exit 1 }}"
@@ -280,6 +333,12 @@ Write-Output ('REPAIR=' + $p.ExitCode)
 
 /// Only called after the user explicitly confirms stopping desktop tasks.
 /// Recheck path + creation time before killing; refuse our own ancestor chain.
+#[cfg(target_os = "macos")]
+pub fn close() -> Result<()> {
+    close_where(|_| true).map(|_| ())
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn close() -> Result<()> {
     let Some(exe) = detect()?.executable else {
         return Ok(());
@@ -355,6 +414,26 @@ pub fn close_ours() -> Result<usize> {
 ///
 /// 「设为中文」只改**官方槽位**与默认那几份 `config.toml`，中转环境起的桌面端不改它的配置，
 /// 就不该为这件事被关掉 —— 原来整份 `close_ours` 一起关了，事后还按当前槽位重开一个。
+#[cfg(target_os = "macos")]
+pub fn close_where(pick: impl Fn(&CodexDesktopProcess) -> bool) -> Result<usize> {
+    let inventory = detect()?;
+    let mut targets = Vec::new();
+    for process in inventory.processes.iter().filter(|p| pick(p)) {
+        let created = process
+            .started
+            .parse::<u64>()
+            .map_err(|_| GateError::Other("Codex 进程创建时间无效，未关闭进程。".into()))?;
+        targets.push((process.pid, created));
+    }
+    // 和 Windows（0.25.15 起）同一套批量语义：整批先 SIGTERM、等 1 秒、剩下的 SIGKILL；
+    // 已经退出、成了僵尸、PID 换了主都算关好，面板自己的祖先链一律拒绝。
+    for (pid, result) in qb_platform::sessions::terminate_verified_many(&targets) {
+        result.map_err(|e| GateError::Other(format!("Codex 进程 {pid} 没关掉：{e}")))?;
+    }
+    Ok(targets.len())
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn close_where(pick: impl Fn(&CodexDesktopProcess) -> bool) -> Result<usize> {
     let d = detect()?;
     let Some(exe) = d.executable else {
@@ -492,6 +571,7 @@ mod tests {
 
     /// 只有面板状态目录下的（加上没有槽位时退回的 `~\.codex\desktop`）才算面板的；
     /// 大小写、斜杠方向、结尾的反斜杠都不影响；同名前缀的兄弟目录不算。
+    #[cfg(windows)]
     #[test]
     fn only_profiles_under_the_panel_state_dir_are_ours() {
         let state = Path::new(r"C:\Users\test\AppData\Local\ClaudeIpGate");
@@ -519,10 +599,52 @@ mod tests {
         assert!(!is_panel_profile(r"C:\Users\test\.codex", state, home));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_profiles_preserve_argv_spaces_and_only_claim_panel_directories() {
+        let home = Path::new("/Users/测试 User");
+        let state = home.join("Library/Application Support/ClaudeIpGate");
+        let profile = state.join("codex-accounts/slot a/desktop");
+        let args = vec![
+            "/Applications/Codex.app/Contents/MacOS/Codex".into(),
+            "--user-data-dir".into(),
+            profile.display().to_string(),
+        ];
+        assert_eq!(
+            main_profile_args(&args),
+            Some(Some(profile.display().to_string()))
+        );
+        assert!(is_panel_profile(
+            &profile.display().to_string(),
+            &state,
+            home
+        ));
+        assert!(is_panel_profile(
+            &home.join(".codex/desktop").display().to_string(),
+            &state,
+            home
+        ));
+        for path in [
+            home.join("Library/Application Support/Codex"),
+            home.join("Library/Application Support/ClaudeIpGate-other/desktop"),
+            home.join(".codex"),
+        ] {
+            assert!(!is_panel_profile(&path.display().to_string(), &state, home));
+        }
+        let mut child = args;
+        child.push("--type=renderer".into());
+        assert_eq!(main_profile_args(&child), None);
+    }
+
     /// 读不出命令行的那份当成「不是面板的」—— 不许把认不出来的当成自己的去关；
     /// 但它仍然算「在跑」（查不到 ≠ 没有，§7.17）。
     #[test]
     fn processes_without_a_command_line_still_count_as_running_but_never_as_ours() {
+        let state = if cfg!(target_os = "macos") {
+            Path::new("/Users/Test/State")
+        } else {
+            Path::new(r"C:\S")
+        };
         let raw = RawInventory {
             executable: Some("C:\\app\\ChatGPT.exe".into()),
             version: None,
@@ -535,10 +657,15 @@ mod tests {
                 RawProcess {
                     pid: 2,
                     started: "t2".into(),
-                    command_line: Some(
+                    command_line: Some(if cfg!(target_os = "macos") {
+                        format!(
+                            r#""Codex" "--user-data-dir={}""#,
+                            state.join("codex-accounts/a/desktop").display()
+                        )
+                    } else {
                         r#""C:\app\ChatGPT.exe" "--user-data-dir=C:\S\codex-accounts\a\desktop""#
-                            .into(),
-                    ),
+                            .into()
+                    }),
                 },
                 RawProcess {
                     pid: 3,
@@ -547,7 +674,7 @@ mod tests {
                 },
             ],
         };
-        let d = summarize(raw, Path::new(r"C:\S"), Path::new(r"C:\H"));
+        let d = summarize(raw, state, Path::new(r"C:\H"));
         assert!(d.running);
         assert_eq!(d.processes.len(), 2, "子进程不单列");
         assert!(!d.processes[0].ours && d.processes[0].profile.is_none());

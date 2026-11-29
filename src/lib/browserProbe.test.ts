@@ -110,6 +110,46 @@ describe("真实浏览器交回来的报告", () => {
     expect(browserName(null)).toBe("默认浏览器");
   });
 
+  it("macOS and other matching UA platforms are accepted, and unknown platforms stay unknown", () => {
+    for (const [platform, userAgent] of [
+      [
+        "macOS",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36",
+      ],
+      ["Linux", "Mozilla/5.0 (X11; Linux x86_64) Chrome/128.0.0.0"],
+      ["Android", "Mozilla/5.0 (Linux; Android 15) Chrome/128.0.0.0"],
+      [
+        "iOS",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15",
+      ],
+    ]) {
+      expect(
+        extraChecks(
+          report(
+            { languages: ["en-US"] },
+            { ch_platform: platform, user_agent: userAgent },
+          ),
+          "macos",
+        )[1].state,
+      ).toBe("pass");
+    }
+    expect(
+      extraChecks(
+        report(
+          { languages: ["en-US"] },
+          { ch_platform: "macOS", user_agent: "UnrecognizedBrowser/1" },
+        ),
+        "macos",
+      )[1].state,
+    ).toBe("unknown");
+    expect(
+      extraChecks(
+        report({ languages: ["en-US"] }, { ch_platform: "future-os" }),
+        "macos",
+      )[1].state,
+    ).toBe("unknown");
+  });
+
   it("两条补充判定：请求头语言对页面语言、UA-CH 平台", () => {
     expect(primaryLang("zh-CN,zh;q=0.9")).toBe("zh");
     const ok = extraChecks(report({ languages: ["en-US", "en"] }));

@@ -139,7 +139,9 @@ pub fn relocate_sillytavern(new: &Path) -> Result<Vec<String>> {
 
 /// Gemini CLI 装进 `new`（`npm install --prefix`）。旧的 npm 全局那份不删。
 pub async fn relocate_gemini_cli(new: &Path) -> Result<Vec<String>> {
-    use crate::install::{detect, managed, winget};
+    use crate::install::managed;
+    #[cfg(not(target_os = "macos"))]
+    use crate::install::{detect, winget};
     const KEY: &str = "gemini-cli";
     let probe = check_target(KEY, new);
     if !probe.ok {
@@ -150,33 +152,38 @@ pub async fn relocate_gemini_cli(new: &Path) -> Result<Vec<String>> {
             "酒馆的 Gemini 桥接正在用 Gemini CLI，先停掉再迁移。".into(),
         ));
     }
-    detect::node_exe().ok_or_else(|| {
-        GateError::Other("没找到 Node.js：Gemini CLI 是 npm 包，先装 Node.js LTS。".into())
-    })?;
-    std::fs::create_dir_all(new)?;
-    let mut log = Vec::new();
-    let args: Vec<String> = vec![
-        "/c".into(),
-        "npm".into(),
-        "install".into(),
-        "--prefix".into(),
-        new.display().to_string(),
-        "@google/gemini-cli".into(),
-    ];
-    let ok = winget::run_streaming("cmd", &args, &crate::sink::Silent, 1, &mut log).await?;
-    let pkg = new.join("node_modules").join("@google").join("gemini-cli");
-    if !detect::gemini_cli_entries(&pkg).iter().any(|p| p.is_file()) {
-        return Err(GateError::Other(format!(
-            "npm {}，但 {} 下找不到 Gemini CLI 的入口文件。npm 最后几行：{}",
-            if ok { "报告成功" } else { "没有成功" },
-            pkg.display(),
-            log.iter()
-                .rev()
-                .take(3)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(" / ")
-        )));
+    #[cfg(target_os = "macos")]
+    crate::install::gemini_setup::install_into(new, &crate::sink::Silent).await?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        detect::node_exe().ok_or_else(|| {
+            GateError::Other("没找到 Node.js：Gemini CLI 是 npm 包，先装 Node.js LTS。".into())
+        })?;
+        std::fs::create_dir_all(new)?;
+        let mut log = Vec::new();
+        let args: Vec<String> = vec![
+            "/c".into(),
+            "npm".into(),
+            "install".into(),
+            "--prefix".into(),
+            new.display().to_string(),
+            "@google/gemini-cli".into(),
+        ];
+        let ok = winget::run_streaming("cmd", &args, &crate::sink::Silent, 1, &mut log).await?;
+        let pkg = new.join("node_modules").join("@google").join("gemini-cli");
+        if !detect::gemini_cli_entries(&pkg).iter().any(|p| p.is_file()) {
+            return Err(GateError::Other(format!(
+                "npm {}，但 {} 下找不到 Gemini CLI 的入口文件。npm 最后几行：{}",
+                if ok { "报告成功" } else { "没有成功" },
+                pkg.display(),
+                log.iter()
+                    .rev()
+                    .take(3)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+            )));
+        }
     }
     let old = managed::slot_dir(KEY);
     store_app_dir(KEY, new)?;
@@ -201,25 +208,30 @@ mod tests {
 
     #[test]
     fn tavern_paths_under_the_old_dir_follow_it() {
-        let old = Path::new(r"C:\apps\sillytavern");
-        let new = Path::new(r"D:\ST");
+        let old = Path::new(if cfg!(windows) {
+            r"C:\apps\sillytavern"
+        } else {
+            "/apps/sillytavern"
+        });
+        let new = Path::new(if cfg!(windows) { r"D:\ST" } else { "/apps/ST" });
+        let bridge = Path::new(if cfg!(windows) {
+            r"E:\bridge"
+        } else {
+            "/other/bridge"
+        });
         let mut cfg = crate::plugins::sillytavern::TavernConfig {
             sillytavern_root: old.to_path_buf(),
             st_launcher: old.join("Start.bat"),
-            bridge_root: PathBuf::from(r"E:\bridge"),
+            bridge_root: bridge.to_path_buf(),
             ..Default::default()
         };
         assert_eq!(rebase_tavern(&mut cfg, old, new), 2);
-        assert_eq!(cfg.sillytavern_root, PathBuf::from(r"D:\ST"));
-        assert_eq!(cfg.st_launcher, PathBuf::from(r"D:\ST").join("Start.bat"));
-        assert_eq!(
-            cfg.bridge_root,
-            PathBuf::from(r"E:\bridge"),
-            "不在旧目录下的不动"
-        );
+        assert_eq!(cfg.sillytavern_root, new);
+        assert_eq!(cfg.st_launcher, new.join("Start.bat"));
+        assert_eq!(cfg.bridge_root, bridge, "不在旧目录下的不动");
         assert_eq!(rebase(Path::new(""), old, new), None);
         assert_eq!(
-            rebase(Path::new(r"C:\apps\sillytavern2\x"), old, new),
+            rebase(&old.with_file_name("sillytavern2").join("x"), old, new),
             None,
             "前缀相同但不是子目录"
         );

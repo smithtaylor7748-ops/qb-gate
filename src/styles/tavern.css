@@ -341,6 +341,11 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* Mac 线的排版修正（WKWebView 下长行撑宽控制台）。Windows 不打这个标记。 */
+:root[data-platform="macos"] .tv-console-line {
+  min-width: 0;
+  white-space: break-spaces;
+}
 /* SillyTavern 自己打的颜色码（`lib/ansi.ts`）→ 主题里的颜色。 */
 .ansi-default {
   color: inherit;

@@ -768,6 +768,12 @@ const demoExtensionFolder = {
   searched: [DEMO_EXTENSION_PATH],
 };
 function demoBrowserReport(): BrowserReport {
+  // `?platform=macos` 只给 Mac 截图用；不带参数时跟并线前一字不差。
+  const mac = new URLSearchParams(location.search).get("platform") === "macos";
+  const platform = mac ? "macOS" : "Windows";
+  const userAgent = mac
+    ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+    : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
   const now = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
   const stamp = `${ymd(now)} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
@@ -784,20 +790,23 @@ function demoBrowserReport(): BrowserReport {
         { id: "deviceVendor", raw: "未识别", score: 0 },
         { id: "intlLocale", raw: "en-US", score: 0 },
         { id: "timezoneOffset", raw: "UTC-4", score: 0 },
-        { id: "emoji", raw: "Microsoft 风格", score: 0.1 },
+        {
+          id: "emoji",
+          raw: mac ? "Apple 风格" : "Microsoft 风格",
+          score: mac ? 0 : 0.1,
+        },
       ],
       webrtc: { status: "completed", addresses: ["203.0.113.7"] },
       languages: ["en-US", "en"],
       timezone: "America/New_York",
       locale: "en-US",
-      ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
-      ua_platform: "Windows",
+      ua: userAgent,
+      ua_platform: platform,
       brands: "Google Chrome 128, Chromium 128",
     }),
     accept_language: "en-US,en;q=0.9",
-    ch_platform: "Windows",
-    user_agent:
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+    ch_platform: platform,
+    user_agent: userAgent,
     received_at: stamp,
     received_unix: Math.floor(now.getTime() / 1000),
   };
@@ -3877,6 +3886,19 @@ const stationModels = [
 const demoQualityCancelled = new Set<string>();
 const demoQualityPending = new Map<string, () => void>();
 const FIXTURES: Record<string, (args?: Record<string, unknown>) => unknown> = {
+  platform_capabilities: () => {
+    const mac =
+      new URLSearchParams(location.search).get("platform") === "macos";
+    return {
+      os: mac ? "macos" : "windows",
+      arch: mac ? "aarch64" : "x86_64",
+      system_execution_lock: !mac,
+      firewall: !mac,
+      persistent_env_cleanup: !mac,
+      managed_launch: true,
+      autostart: true,
+    };
+  },
   quality_check_run: async (args) => {
     const request = args?.request as QualityCheckRequest;
     const began = Date.now();
@@ -4963,6 +4985,7 @@ const FIXTURES: Record<string, (args?: Record<string, unknown>) => unknown> = {
           problem: null,
         },
   gate_status: () => gate,
+  gate_check: () => null,
   gate_check_interval_save: (args) => {
     const seconds = Number(args?.seconds);
     if (!Number.isInteger(seconds) || seconds < 1 || seconds > 30)
@@ -5027,7 +5050,22 @@ const FIXTURES: Record<string, (args?: Record<string, unknown>) => unknown> = {
   },
   probe_dns: () => dns,
   purity_criteria: () => criteria,
-  detect_software: () => software,
+  detect_software: () => {
+    if (new URLSearchParams(location.search).get("platform") !== "macos") return software;
+    const copy = structuredClone(software);
+    for (const [key, path] of Object.entries({
+      claudeCode: "/Users/demo/Library/Application Support/ClaudeIpGate/apps/claude-code/claude",
+      codex: "/Users/demo/Library/Application Support/ClaudeIpGate/apps/codex/codex",
+      claudeDesktop: "/Applications/Claude.app/Contents/MacOS/Claude",
+      codexDesktop: "/Applications/Codex.app/Contents/MacOS/Codex",
+      geminiCli: "/opt/homebrew/lib/node_modules/@google/gemini-cli/dist/index.js",
+      antigravityIde: "/Applications/Antigravity.app/Contents/MacOS/Electron",
+    })) {
+      const item = copy[key as keyof typeof copy];
+      if (item && !Array.isArray(item) && "path" in item) item.path = path;
+    }
+    return copy;
+  },
   // 其他命令行工具（阶段 7 · X3）：OpenClaw npm 装了一份、Pi 装了两份（版本对不上）、Grok 是官方安装器装的、
   // 其余没装。路径都是虚构的演示用户。装 / 升 / 卸 / 跑脚本没有演示（只在装好的面板里可用）。
   cli_tools_status: () => demoCliTools(),

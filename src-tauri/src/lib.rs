@@ -41,6 +41,7 @@ pub use qb_sysenv::sysenv;
 pub mod app;
 pub mod commands;
 pub mod events;
+mod macos_smoke;
 mod startup;
 mod station_login;
 
@@ -124,6 +125,7 @@ pub fn run() {
         })
         .manage(AppState::default())
         .invoke_handler(main_window_commands(tauri::generate_handler![
+            commands::system::platform_capabilities,
             startup::startup_status,
             startup::startup_retry,
             startup::startup_discard_blocked,
@@ -174,6 +176,7 @@ pub fn run() {
             commands::workspace::tool_files_hermes_save,
             commands::workspace::tool_files_hermes_web,
             commands::gate::gate_status,
+            commands::gate::gate_check,
             commands::gate::gate_check_interval_save,
             commands::gate::gate_lock_all,
             commands::gate::gate_unlock_all,
@@ -506,6 +509,7 @@ pub fn run() {
         ]))
         .setup(|app| {
             use tauri::Manager;
+            macos_smoke::install(app.handle());
             // 「界面该刷新了」在这里接上托盘。
             //
             // 装配点是全项目唯一同时认识 `app` 与 `tray` 的地方 ——
@@ -576,7 +580,7 @@ pub fn run() {
             // 先重建执行锁，再等待网卡切换；UAC 等待不能留下一扇无监督的门。
             let restore_lease = match gate::allowlist::read() {
                 Ok(list) if !list.is_empty() => {
-                    let _ = gate::lock_all();
+                    let _ = gate::lock_for_managed();
                     true
                 }
                 _ => {
@@ -709,6 +713,20 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("启动 QB Gate 失败")
         .run(|_app, event| {
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::RunEvent::Reopen { .. }) {
+                window::reveal(_app, None);
+                macos_smoke::reopened(_app);
+            }
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                let links: Vec<String> = urls.iter().map(ToString::to_string).collect();
+                if commands::import_links::receive(_app, &links) {
+                    // URL receipt only opens the existing confirmation dialog.
+                    // It never imports, selects a route or launches a client.
+                    window::reveal(_app, None);
+                }
+            }
             // 轻量模式（阶段 7 · X7）把最后一个窗口关掉时，Tauri 默认会退出整个程序。
             // `code` 是 `None` 的只有这一种（「最后一个窗口关了」）；托盘的「退出」、一键更新走的是
             // `app.exit(…)`，带着退出码，照常退。托盘没建起来就不拦 —— 那时候关窗口本来就该退出。
@@ -738,7 +756,7 @@ pub fn run() {
                 // 先告诉连着的浏览器「面板下线」（插件据此拦住受保护的网站并说明原因），再重锁。
                 commands::browser_companion::stop_on_exit();
                 if readiness::status().ready {
-                    match gate::lock_all() {
+                    match gate::lock_for_managed() {
                         Ok(n) => audit::write(&format!("面板退出，已重新上锁 {n} 个可执行文件")),
                         Err(e) => audit::write(&format!("面板退出时重锁失败：{e}")),
                     }

@@ -7,6 +7,8 @@ Chrome 浏览器助手（协议 2，2026-11-14，0.25.16 起）：`browser-exten
 实现层面的「为什么这么写」在 [docs/DESIGN-NOTES.zh-CN.md](docs/DESIGN-NOTES.zh-CN.md)，
 修不掉的缺口在 [docs/KNOWN-ISSUES.zh-CN.md](docs/KNOWN-ISSUES.zh-CN.md)。
 
+Mac 并线（2026-11-29，未发布）：Mac 线（`a965a52`..`dc5d115`）已并进主线，一份代码出 Windows 和 Mac 两个包。平台差异只用 Rust 的 `#[cfg(target_os = …)]` / `cfg!(…)` 和前端的 `usePlatform` / `useIsMac` / `useSystemLock`（`platform_capabilities` 没读到之前一律按 Windows 处理）隔开，不为 Mac 复制一份代码。Mac 线对公共代码的修正，凡会改变 Windows 的判定、文字或严格程度，一律只在 Mac 上开；要在 Windows 上也开，先问使用者。Mac 只发 `macos-v<版本>-preview.N` 标签，草稿 + 预发布，**绝不能成为 latest**（Windows 自动更新读 `releases/latest/download/update.json`）。Mac 的安装、授权与平台限制以 [docs/MACOS.zh-CN.md](docs/MACOS.zh-CN.md) 为准；Mac 的 CI 在 `macos.yml` / `macos-core.yml`，跟 `ci.yml` 同一套触发。
+
 2026-11-10 检测补全发版：使用者已明确要求更新 Windows 与 Mac 两个安装包，并指定 Windows **0.25.14**、Mac **0.25.14-preview.1**，Mac 应用内也为 0.25.14。Windows 同时纳入先前未打包的原生更新与酒馆插件兼容修复；Mac 使用独立已验证分支。只构建发布，不安装或重启本机面板；继续排除出口变化历史。两个版本已完成发布与公开附件核验；Windows latest/update.json 为 0.25.14，Mac 保持独立 prerelease。
 
 2026-11-10 发版：基线为已发布的 `v0.25.12`（`a965a52`）。使用者已明确授权更新 GitHub、构建安装包并选择 **0.25.13**，本版新增 Claude 酒馆的 `claude-fable-5-2` 模型选项，由 GitHub Actions 构建安装包、生成更新清单。外部桥需自行支持该模型，Claude Code 至少 2.1.321；不自动切换当前模型或升级 CLI。开发会话不重启或替换本机安装版。后续需求继续使用未发布段，出包才提版本。

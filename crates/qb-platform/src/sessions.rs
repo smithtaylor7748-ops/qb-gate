@@ -19,6 +19,13 @@ fn registry() -> &'static Mutex<BTreeMap<String, Managed>> {
     SESSIONS.get_or_init(Default::default)
 }
 
+fn environment_key(key: &str) -> String {
+    #[cfg(windows)]
+    return key.to_ascii_uppercase();
+    #[cfg(not(windows))]
+    key.to_owned()
+}
+
 pub fn sanitized_environment(
     inherited: impl IntoIterator<Item = (String, String)>,
     additions: Vec<(String, String)>,
@@ -54,12 +61,33 @@ pub fn sanitized_environment(
     let mut out: BTreeMap<String, (String, String)> = inherited
         .into_iter()
         .filter(|(k, _)| !CONFLICTS.contains(&k.to_ascii_uppercase().as_str()))
-        .map(|(k, v)| (k.to_ascii_uppercase(), (k, v)))
+        // macOS 的 Claude Code 按这一项找钥匙串里的登录；它只能跟着所选槽位走（下面补上）。
+        .filter(|(k, _)| {
+            !(cfg!(target_os = "macos")
+                && k.eq_ignore_ascii_case("CLAUDE_SECURESTORAGE_CONFIG_DIR"))
+        })
+        .map(|(k, v)| (environment_key(&k), (k, v)))
         .collect();
+    #[cfg(target_os = "macos")]
+    let secure_dir = additions
+        .iter()
+        .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
+        .map(|(_, value)| value.clone());
     for (k, v) in additions {
-        out.insert(k.to_ascii_uppercase(), (k, v));
+        out.insert(environment_key(&k), (k, v));
     }
-    out.into_values().collect()
+    #[cfg(target_os = "macos")]
+    if let Some(dir) = secure_dir {
+        out.insert(
+            "CLAUDE_SECURESTORAGE_CONFIG_DIR".into(),
+            ("CLAUDE_SECURESTORAGE_CONFIG_DIR".into(), dir),
+        );
+    }
+    let env: Vec<_> = out.into_values().collect();
+    #[cfg(target_os = "macos")]
+    return crate::macos::environment_with_path(env);
+    #[cfg(not(target_os = "macos"))]
+    env
 }
 
 /// Surface official Windows setup separately from a successful process spawn.
@@ -104,6 +132,23 @@ pub fn start(
     gated: bool,
     revision: u32,
 ) -> Result<Session> {
+    prepare(context, exe, env, gated, revision)?.start()
+}
+
+/// Own a suspended client/helper while the caller performs its final authorization.
+/// Dropping this value stops the helper; no client has been resumed or registered yet.
+pub struct PreparedSession {
+    session: Session,
+    process: NativeProcess,
+}
+
+pub fn prepare(
+    context: LaunchContext,
+    exe: &Path,
+    env: Vec<(String, String)>,
+    gated: bool,
+    revision: u32,
+) -> Result<PreparedSession> {
     let id = crate::config_io::id();
     let args = desktop_arguments(context.client, &env);
     let process = NativeProcess::create(
@@ -121,7 +166,7 @@ pub fn start(
         None,
         &id,
     )?;
-    let mut session = Session {
+    let session = Session {
         id: id.clone(),
         context,
         pid: process.pid,
@@ -132,44 +177,55 @@ pub fn start(
         detail: "进程已登记".into(),
         config_revision: revision,
     };
-    if let Err(e) = Repository::open().and_then(|db| db.put("sessions", &id, &session)) {
-        let _ = process.stop();
-        return Err(e);
-    }
-    if let Err(e) = process.resume() {
-        let _ = process.stop();
-        session.state = "failed".into();
-        session.detail = e.to_string();
-        let _ = Repository::open().and_then(|db| db.put("sessions", &id, &session));
-        return Err(e);
-    }
-    // An Electron second-instance handoff or a crashing client is not a launch.
-    std::thread::sleep(std::time::Duration::from_millis(900));
-    if !process.running()? {
-        session.state = "failed".into();
-        session.detail = "客户端启动后立即退出，请检查客户端配置".into();
-        Repository::open()?.put("sessions", &id, &session)?;
-        return Err(GateError::Other(session.detail));
-    }
-    if session.context.client == Client::Codex {
-        if let Some(notice) = codex_setup_notice(Path::new(&session.context.config_dir)) {
-            session.detail = notice;
-            Repository::open()?.put("sessions", &session.id, &session)?;
-        }
-    }
-    registry().lock().unwrap().insert(
-        id,
-        Managed {
-            session: session.clone(),
+    Ok(PreparedSession { session, process })
+}
+
+impl PreparedSession {
+    pub fn start(self) -> Result<Session> {
+        let Self {
+            mut session,
             process,
-        },
-    );
-    // 历史会话行不清理的话会一直涨，而 workspace_state 每次都全量回前端。
-    // 正在跑和待核验的不会被删，见 Repository::prune_history。
-    if let Err(e) = Repository::open().and_then(|db| db.prune_history()) {
-        crate::audit::write(&format!("清理历史会话记录失败：{e}"));
+        } = self;
+        let id = session.id.clone();
+        if let Err(e) = Repository::open().and_then(|db| db.put("sessions", &id, &session)) {
+            let _ = process.stop();
+            return Err(e);
+        }
+        if let Err(e) = process.resume() {
+            let _ = process.stop();
+            session.state = "failed".into();
+            session.detail = e.to_string();
+            let _ = Repository::open().and_then(|db| db.put("sessions", &id, &session));
+            return Err(e);
+        }
+        // An Electron second-instance handoff or a crashing client is not a launch.
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        if !process.running()? {
+            session.state = "failed".into();
+            session.detail = "客户端启动后立即退出，请检查客户端配置".into();
+            Repository::open()?.put("sessions", &id, &session)?;
+            return Err(GateError::Other(session.detail));
+        }
+        if cfg!(windows) && session.context.client == Client::Codex {
+            if let Some(notice) = codex_setup_notice(Path::new(&session.context.config_dir)) {
+                session.detail = notice;
+                Repository::open()?.put("sessions", &session.id, &session)?;
+            }
+        }
+        registry().lock().unwrap().insert(
+            id,
+            Managed {
+                session: session.clone(),
+                process,
+            },
+        );
+        // 历史会话行不清理的话会一直涨，而 workspace_state 每次都全量回前端。
+        // 正在跑和待核验的不会被删，见 Repository::prune_history。
+        if let Err(e) = Repository::open().and_then(|db| db.prune_history()) {
+            crate::audit::write(&format!("清理历史会话记录失败：{e}"));
+        }
+        Ok(session)
     }
-    Ok(session)
 }
 
 /// 反重力 IDE 的用户数据目录（槽位）从编排层传到 [`desktop_arguments`] 用的 env 键。
@@ -250,7 +306,10 @@ pub fn refresh() -> Result<bool> {
             m.session.detail = "进程已退出".into();
             db.put("sessions", &m.session.id, &m.session)?;
         }
-        if m.session.state == "running" && m.session.context.client == Client::Codex {
+        if cfg!(windows)
+            && m.session.state == "running"
+            && m.session.context.client == Client::Codex
+        {
             let detail = codex_setup_notice(Path::new(&m.session.context.config_dir))
                 .unwrap_or_else(|| "进程已登记".into());
             if m.session.detail != detail {
@@ -352,7 +411,18 @@ pub struct ProcessIdentity {
 pub fn identify(pid: u32) -> Result<Option<ProcessIdentity>> {
     native::identify(pid)
 }
-#[cfg(not(windows))]
+/// macOS：创建时间是 `pbi_start` 换成的微秒数（跟 `macos::processes` 同一口径），
+/// 僵尸进程算已经退出。
+#[cfg(target_os = "macos")]
+pub fn identify(pid: u32) -> Result<Option<ProcessIdentity>> {
+    Ok(
+        crate::macos::identify(pid)?.map(|(created, image)| ProcessIdentity {
+            created,
+            image: image.map(|p| p.display().to_string()),
+        }),
+    )
+}
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn identify(_: u32) -> Result<Option<ProcessIdentity>> {
     Err(GateError::Other("需要 Windows".into()))
 }
@@ -360,6 +430,10 @@ pub fn identify(_: u32) -> Result<Option<ProcessIdentity>> {
 #[cfg(windows)]
 pub fn creation_time(pid: u32) -> Result<u64> {
     native::creation_time(pid)
+}
+#[cfg(target_os = "macos")]
+pub fn creation_time(pid: u32) -> Result<u64> {
+    crate::macos::creation_time(pid)
 }
 /// 按 PID + 创建时间结束一个进程。见 [`terminate_verified_many`]。
 pub fn terminate_verified(pid: u32, time: u64) -> Result<()> {
@@ -390,7 +464,13 @@ pub fn terminate_verified_many(targets: &[(u32, u64)]) -> Vec<(u32, Result<()>)>
     {
         native::terminate_verified_many(targets, KILL_WAIT)
     }
-    #[cfg(not(windows))]
+    // macOS 同一套判法：已经不在 / 僵尸 / PID 换主 / ESRCH 都算收完；
+    // 先 SIGTERM 一批、等 1 秒、SIGKILL 剩下的。见 `macos::terminate_verified_many`。
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::terminate_verified_many(targets, KILL_WAIT)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         targets
             .iter()
@@ -400,10 +480,10 @@ pub fn terminate_verified_many(targets: &[(u32, u64)]) -> Vec<(u32, Result<()>)>
 }
 
 /// 一批结束指令发完之后，最多等这么久看它们退出。
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const KILL_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn creation_time(_: u32) -> Result<u64> {
     Err(GateError::Other("需要 Windows".into()))
 }
@@ -587,6 +667,7 @@ impl OwnedProgram {
 ///   （每个参数一个 argv，隐藏窗口，逐行回显）；
 /// * 要给使用者一个看得见的窗口 → 把脚本写成 `.cmd` / `.bat` 文件，把**那个文件**
 ///   当成 `exe` 传进来（走本函数的 batch 分支，开关由我们自己拼、不经过 `quote_argument`）。
+#[cfg(any(windows, test))]
 fn reject_shell_entrypoint(exe: &str, args: &[String]) -> Result<()> {
     let name = exe
         .rsplit(['\\', '/'])
@@ -608,6 +689,7 @@ fn reject_shell_entrypoint(exe: &str, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(windows, test))]
 fn quote_argument(arg: &str) -> String {
     let mut out = String::from("\"");
     let mut slashes = 0;
@@ -1240,15 +1322,17 @@ mod native {
         }
     }
 }
+#[cfg(target_os = "macos")]
+use crate::macos::NativeProcess;
 #[cfg(windows)]
 use native::NativeProcess;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 struct NativeProcess {
     pid: u32,
     created: u64,
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl NativeProcess {
     #[allow(clippy::too_many_arguments)]
     fn create(
@@ -1324,7 +1408,12 @@ mod tests {
     #[test]
     fn mixed_case_inherited_credentials_are_removed_without_mutating_parent() {
         let inherited = vec![
-            ("Path".into(), "bin".into()),
+            // Windows 上照旧用混写的 `Path`；macOS 会给子进程补系统 PATH，用大写的同名键。
+            if cfg!(windows) {
+                ("Path".into(), "bin".into())
+            } else {
+                ("PATH".into(), "/usr/bin".into())
+            },
             ("OpenAi_Api_Key".into(), "official".into()),
             ("CLAUDE_CONFIG_DIR".into(), "old".into()),
             (
@@ -1344,6 +1433,44 @@ mod tests {
             .iter()
             .any(|(k, v)| k == "OPENAI_API_KEY" && v == "relay"));
         assert!(!result.iter().any(|(k, _)| k == "CLAUDE_CONFIG_DIR"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_environment_names_keep_their_distinct_case() {
+        let result = sanitized_environment(
+            vec![
+                ("PATH".into(), "/original/bin".into()),
+                ("Path".into(), "unrelated".into()),
+                ("OPENAI_API_KEY".into(), "inherited-secret".into()),
+            ],
+            vec![("PATH".into(), "/selected/bin".into())],
+        );
+        assert!(result.iter().any(|(k, v)| k == "Path" && v == "unrelated"));
+        let path = result.iter().find(|(k, _)| k == "PATH").unwrap();
+        assert_eq!(
+            std::env::split_paths(&path.1).next().unwrap(),
+            Path::new("/selected/bin")
+        );
+        assert!(!result
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("OPENAI_API_KEY")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_secure_storage_follows_the_selected_claude_slot() {
+        let result = sanitized_environment(
+            vec![(
+                "CLAUDE_SECURESTORAGE_CONFIG_DIR".into(),
+                "/other-slot".into(),
+            )],
+            vec![("CLAUDE_CONFIG_DIR".into(), "/selected-slot".into())],
+        );
+        assert!(result.iter().any(|(key, value)| {
+            key == "CLAUDE_SECURESTORAGE_CONFIG_DIR" && value == "/selected-slot"
+        }));
+        assert!(!result.iter().any(|(_, value)| value == "/other-slot"));
     }
 
     #[test]

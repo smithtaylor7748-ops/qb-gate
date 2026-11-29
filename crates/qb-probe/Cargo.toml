@@ -18,3 +18,8 @@ tokio.workspace = true
 chrono.workspace = true
 ts-rs.workspace = true
 uuid.workspace = true
+
+# 体检「跟随系统代理」那一路要读 macOS 的系统代理设置（Mac 线）。
+# 只在 macOS 上开：Windows 维持主线原样（reqwest 不读注册表代理），门禁仍显式 no_proxy。
+[target.'cfg(target_os = "macos")'.dependencies]
+reqwest = { workspace = true, features = ["system-proxy"] }

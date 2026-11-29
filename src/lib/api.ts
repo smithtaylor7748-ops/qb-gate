@@ -1,3 +1,4 @@
+import type { PlatformCapabilities } from "./generated/PlatformCapabilities";
 import { call } from "./ipc";
 import type { Ipv6Status } from "./generated/Ipv6Status";
 
@@ -311,8 +312,11 @@ export type {
 // `call` 在 `ipc.ts` 里 —— 全项目只有那一个。
 
 export const api = {
+  platformCapabilities: () =>
+    call<PlatformCapabilities>("platform_capabilities"),
   // 门禁
   gateStatus: () => call<GateStatus>("gate_status"),
+  gateCheck: () => call<void>("gate_check"),
   gateCheckIntervalSave: (seconds: number) =>
     call<Settings>("gate_check_interval_save", { seconds }),
   gateLockAll: () => call<number>("gate_lock_all"),

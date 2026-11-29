@@ -60,6 +60,8 @@ pub struct GateStatus {
 
 #[derive(Default)]
 pub struct GateState {
+    /// A manual inspection is presentation data, never a launch lease or hook authorization.
+    inspection: Mutex<Option<GateInspection>>,
     pub pending_stop: Mutex<Option<bool>>,
     pub manual_paused: std::sync::atomic::AtomicBool,
     pub generation: std::sync::atomic::AtomicU64,
@@ -67,6 +69,15 @@ pub struct GateState {
     pub watchdog_running: Mutex<bool>,
     /// 见 [`GateStatus::needs_reopen`]。
     pub needs_reopen: Mutex<Option<String>>,
+}
+
+struct GateInspection {
+    generation: u64,
+    allowlist: Vec<String>,
+    countries: Vec<String>,
+    verdict: Verdict,
+    /// A subsequent watchdog/launch verdict supersedes this inspection as one complete snapshot.
+    prior_authorization: Option<Verdict>,
 }
 
 impl GateState {
@@ -79,6 +90,47 @@ impl GateState {
     pub fn clear_needs_reopen(&self) {
         *self.needs_reopen.lock().unwrap() = None;
     }
+
+    pub fn record_inspection(
+        &self,
+        generation: u64,
+        reading: &crate::probe::ip::Reading,
+        allowlist: Vec<String>,
+        countries: Vec<String>,
+        prior_authorization: Option<Verdict>,
+    ) {
+        if self.generation.load(std::sync::atomic::Ordering::SeqCst) != generation {
+            return;
+        }
+        let judgement = judge::judge(reading, &allowlist, &countries);
+        *self.inspection.lock().unwrap() = Some(GateInspection {
+            generation,
+            allowlist,
+            countries,
+            verdict: verdict_of(&judgement, unix_now()),
+            prior_authorization,
+        });
+    }
+
+    /// Select IP and decision together. Inspection never writes the file consumed by hooks.
+    pub fn display_verdict(
+        &self,
+        cached: Option<Verdict>,
+        allowlist: &[String],
+        countries: &[String],
+    ) -> Option<Verdict> {
+        let inspection = self.inspection.lock().unwrap();
+        if let Some(inspection) = inspection.as_ref().filter(|i| {
+            i.generation == self.generation.load(std::sync::atomic::Ordering::SeqCst)
+                && i.allowlist == allowlist
+                && i.countries == countries
+                && verdict_fresh(&i.verdict)
+                && i.prior_authorization == cached
+        }) {
+            return Some(inspection.verdict.clone());
+        }
+        cached
+    }
 }
 
 // ---------------------------------------------------------------- ACL 包装
@@ -88,11 +140,6 @@ impl GateState {
 fn with_sid<T>(f: impl FnOnce(&crate::acl::SidBuf) -> Result<T>) -> Result<T> {
     let sid = crate::acl::current_user_sid()?;
     f(&sid)
-}
-
-#[cfg(not(windows))]
-fn with_sid<T>(_f: impl FnOnce(&()) -> Result<T>) -> Result<T> {
-    Err(GateError::Other("IP 锁只在 Windows 上可用".into()))
 }
 
 #[cfg(windows)]
@@ -171,6 +218,24 @@ pub fn unlock_all() -> Result<usize> {
 #[cfg(not(windows))]
 pub fn unlock_all() -> Result<usize> {
     Err(GateError::Other("IP 锁只在 Windows 上可用".into()))
+}
+
+/// Apply the platform execution mechanism as part of an already managed workflow.
+/// macOS has no global execution ACL: zero means zero files locked, not global protection.
+/// Callers still validate IP, revoke leases and terminate owned sessions independently.
+pub fn lock_for_managed() -> Result<usize> {
+    #[cfg(target_os = "macos")]
+    return Ok(0);
+    #[cfg(not(target_os = "macos"))]
+    lock_all()
+}
+
+/// Platform execution preparation after the shared IP judgement has allowed a launch.
+pub fn unlock_for_managed() -> Result<usize> {
+    #[cfg(target_os = "macos")]
+    return Ok(0);
+    #[cfg(not(target_os = "macos"))]
+    unlock_all()
 }
 
 /// 摘掉指定几个文件上的 Deny ACE。
@@ -269,6 +334,18 @@ pub async fn judge_now() -> judge::Judgement {
     j
 }
 
+/// Explicit read-only inspection. The caller serializes configuration changes; a concurrent
+/// manual pause invalidates the generation. This never grants, restores or persists authority.
+pub async fn inspect_now(state: &GateState) -> Result<()> {
+    crate::settings::load_checked()?;
+    let generation = state.generation.load(std::sync::atomic::Ordering::SeqCst);
+    let allow = allowlist::read()?;
+    let countries = crate::settings::country_allowlist();
+    let reading = crate::probe::ip::reading().await;
+    state.record_inspection(generation, &reading, allow, countries, cached_verdict());
+    Ok(())
+}
+
 /// 当前出口 IP 验得过、而且在白名单（含国家白名单）里吗？
 async fn verified_ip() -> std::result::Result<String, GateError> {
     match judge_now().await {
@@ -290,7 +367,7 @@ pub fn verdict_path() -> PathBuf {
     crate::paths::state_dir().join("gate-verdict.json")
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Verdict {
     #[serde(default)]
     pub ip: Option<String>,
@@ -352,6 +429,11 @@ fn verdict_of(j: &judge::Judgement, now: u64) -> Verdict {
             judge::Judgement::Allowed { ip } | judge::Judgement::IpNotAllowed { ip } => {
                 Some(ip.clone())
             }
+            // macOS 的门禁页要把「国家不符」时的出口也显示出来；Windows 照旧只记这两种。
+            #[cfg(target_os = "macos")]
+            judge::Judgement::CountryNotAllowed { ip, .. }
+            | judge::Judgement::CountryUnknown { ip }
+            | judge::Judgement::CountryConflict { ip, .. } => Some(ip.clone()),
             _ => None,
         },
         allowed: j.is_allowed(),
@@ -408,11 +490,11 @@ pub async fn open_authorized_with_mode(
     }
     match verdict {
         Err(GateError::IpUnknown) => {
-            let _ = lock_all();
+            let _ = lock_for_managed();
             Err(GateError::IpUnknown)
         }
         Err(e @ (GateError::IpNotAllowed { .. } | GateError::GateRejected(_))) => {
-            let _ = lock_all();
+            let _ = lock_for_managed();
             crate::audit::write(&format!("拒绝放行：{e}"));
             Err(e)
         }
@@ -426,7 +508,7 @@ pub async fn open_authorized_with_mode(
                 Some(b"{\"paused\":false}"),
             )?;
             let granted = targets::lockable();
-            unlock_all()?;
+            unlock_for_managed()?;
             lease_grant(state, holder, granted, mode);
             state.clear_needs_reopen();
             crate::audit::write(&format!("公网 IP 在白名单内（{ip}），已放行 {holder}"));
@@ -444,7 +526,7 @@ pub fn release_holder(state: &GateState, holder: &str) -> Result<()> {
         lease.is_held()
     };
     if !held {
-        lock_all()?;
+        lock_for_managed()?;
     }
     Ok(())
 }
@@ -481,8 +563,12 @@ pub fn release_lease(state: &GateState) -> Result<()> {
     let paused = pause(state);
     lease_release(state);
     state.clear_needs_reopen();
-    finish_pause(paused, lock_all())?;
-    crate::audit::write("租约已收回，全部副本重新上锁");
+    finish_pause(paused, lock_for_managed())?;
+    crate::audit::write(if cfg!(target_os = "macos") {
+        "受管启动租约已收回；macOS 不提供全局执行锁"
+    } else {
+        "租约已收回，全部副本重新上锁"
+    });
     Ok(())
 }
 
@@ -517,6 +603,9 @@ pub struct MaintenanceOutcome {
 
 /// 收尾成功时给使用者看的那句话。
 fn reopened_detail(relocked: usize, ip: &str, holder: &str) -> String {
+    if cfg!(target_os = "macos") {
+        return format!("已确认出口 IP {ip} 仍在白名单内，已把托管启动租约重新放行给 {holder}；macOS 不提供全局执行锁。");
+    }
     format!(
         "重新上锁 {relocked} 个可执行文件，随后确认出口 IP {ip} 仍在白名单内，已把租约重新放行给 {holder}。"
     )
@@ -531,6 +620,9 @@ fn reopened_detail(relocked: usize, ip: &str, holder: &str) -> String {
 /// —— 那时候他根本不会把它和几分钟前点过的「升级」联系起来。
 /// 有单测钉着这句话里带着「重新放行」四个字。
 fn restore_failed_detail(relocked: usize, holder: &str, why: &str) -> String {
+    if cfg!(target_os = "macos") {
+        return format!("放行给 {holder} 的托管启动租约没能恢复：{why}。请到总览点「重新放行」；macOS 不提供全局执行锁。");
+    }
     format!(
         "重新上锁 {relocked} 个可执行文件。原来放行给 {holder} 的租约没能恢复：{why}。Claude 桌面端现在开新会话会失败，到总览点一次「重新放行」即可。"
     )
@@ -578,7 +670,7 @@ impl Maintenance {
     /// 开窗口并解锁。给要写 claude.exe 的操作用。
     pub fn with_unlock(state: &GateState) -> Self {
         let prior = Self::prior_of(state);
-        let unlocked = match unlock_all() {
+        let unlocked = match unlock_for_managed() {
             Ok(_) => true,
             Err(e) => {
                 // 解不开也要继续 —— 后面那个操作自己会失败并报出真正的原因，
@@ -614,7 +706,7 @@ impl Maintenance {
 
         // 先关门，再决定要不要重新开。顺序不能反 —— 反过来会在
         // 「验 IP 的那几秒」里留一扇没有重锁过的门。
-        let relocked = match lock_all() {
+        let relocked = match lock_for_managed() {
             Ok(n) => n,
             Err(e) => {
                 crate::audit::write(&format!("维护窗口：重锁失败：{e}"));
@@ -636,7 +728,11 @@ impl Maintenance {
             return MaintenanceOutcome {
                 relocked,
                 reopened: false,
-                detail: format!("重新上锁 {relocked} 个可执行文件。"),
+                detail: if cfg!(target_os = "macos") {
+                    "维护已完成；macOS 不提供全局执行锁。".into()
+                } else {
+                    format!("重新上锁 {relocked} 个可执行文件。")
+                },
             };
         };
 
@@ -645,14 +741,14 @@ impl Maintenance {
         match verified_ip().await {
             Ok(ip) => {
                 let granted = targets::lockable();
-                match unlock_all() {
+                match unlock_for_managed() {
                     Ok(_) => {
                         if state.generation.load(std::sync::atomic::Ordering::SeqCst) != generation
                             || state
                                 .manual_paused
                                 .load(std::sync::atomic::Ordering::SeqCst)
                         {
-                            let _ = lock_all();
+                            let _ = lock_for_managed();
                             return MaintenanceOutcome {
                                 relocked,
                                 reopened: false,
@@ -709,7 +805,7 @@ impl Drop for Maintenance {
         }
         // 走到这里说明中途提前返回或者 panic 了。
         // 同步兜底，只关门，不尝试重新放行（那需要 await）。
-        match lock_all() {
+        match lock_for_managed() {
             Ok(n) => crate::audit::write(&format!(
                 "维护窗口异常结束，已兜底重新上锁 {n} 个可执行文件"
             )),
@@ -742,7 +838,7 @@ pub async fn try_restore_lease(state: &GateState) -> Option<WatchMode> {
     match verdict {
         Ok(ip) => {
             let granted = targets::lockable();
-            if let Err(e) = unlock_all() {
+            if let Err(e) = unlock_for_managed() {
                 crate::audit::write(&format!("面板重启：上次的租约（{holder}）解锁失败：{e}"));
                 lease::forget();
                 return None;
@@ -773,6 +869,73 @@ pub async fn try_restore_lease(state: &GateState) -> Option<WatchMode> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn manual_inspection_reports_a_new_ip_without_granting_or_resuming_a_lease() {
+        use std::sync::atomic::Ordering;
+        let state = GateState::default();
+        state.manual_paused.store(true, Ordering::SeqCst);
+        state.mark_needs_reopen("用户已暂停");
+        let allow = vec!["203.0.113.7".into()];
+        let countries = vec!["US".into()];
+        let reading = crate::probe::ip::Reading {
+            ip: Some("203.0.113.7".into()),
+            countries: vec![("fixture".into(), "US".into())],
+        };
+        state.record_inspection(0, &reading, allow.clone(), countries.clone(), None);
+        let observed = state.display_verdict(None, &allow, &countries).unwrap();
+        assert_eq!(observed.ip.as_deref(), Some("203.0.113.7"));
+        assert!(observed.allowed);
+        assert!(state.manual_paused.load(Ordering::SeqCst));
+        assert!(!state.lease.lock().unwrap().is_held());
+        assert_eq!(
+            state.needs_reopen.lock().unwrap().as_deref(),
+            Some("用户已暂停")
+        );
+        assert!(!*state.watchdog_running.lock().unwrap());
+    }
+
+    #[test]
+    fn inspection_never_combines_a_new_rejected_ip_with_an_old_allowed_verdict() {
+        let state = GateState::default();
+        let allow = vec!["1.2.3.4".into()];
+        let old = verdict_at(unix_now());
+        let reading = crate::probe::ip::Reading {
+            ip: Some("203.0.113.9".into()),
+            countries: vec![],
+        };
+        state.record_inspection(0, &reading, allow.clone(), vec![], Some(old.clone()));
+        let observed = state
+            .display_verdict(Some(old.clone()), &allow, &[])
+            .unwrap();
+        assert_eq!(observed.ip.as_deref(), Some("203.0.113.9"));
+        assert!(!observed.allowed);
+        let later = verdict_of(&judge::Judgement::IpUnknown, unix_now());
+        let next = state.display_verdict(Some(later), &allow, &[]).unwrap();
+        assert!(next.ip.is_none() && !next.allowed);
+        assert!(!state.lease.lock().unwrap().is_held());
+    }
+
+    #[test]
+    fn a_pause_or_policy_change_invalidates_in_flight_and_completed_inspections() {
+        use std::sync::atomic::Ordering;
+        let state = GateState::default();
+        let allow = vec!["203.0.113.7".into()];
+        let reading = crate::probe::ip::Reading {
+            ip: Some("203.0.113.7".into()),
+            countries: vec![],
+        };
+        state.record_inspection(0, &reading, allow.clone(), vec![], None);
+        assert!(state.display_verdict(None, &allow, &[]).is_some());
+        assert!(state.display_verdict(None, &[], &[]).is_none());
+        assert!(state
+            .display_verdict(None, &allow, &["US".into()])
+            .is_none());
+        state.generation.fetch_add(1, Ordering::SeqCst);
+        assert!(state.display_verdict(None, &allow, &[]).is_none());
+        state.record_inspection(0, &reading, allow.clone(), vec![], None);
+        assert!(state.display_verdict(None, &allow, &[]).is_none());
+    }
+
     #[test]
     fn a_late_network_probe_cannot_repopulate_invalidated_gate_cache() {
         let generation = std::sync::Mutex::new(1);
@@ -919,7 +1082,14 @@ mod tests {
             text.contains("查不到当前出口 IP"),
             "得带上真正的原因：{text}"
         );
-        assert!(text.contains("12"), "得说重锁了几个：{text}");
+        if cfg!(target_os = "macos") {
+            assert!(
+                text.contains("不提供全局执行锁"),
+                "不能声称全局上锁：{text}"
+            );
+        } else {
+            assert!(text.contains("12"), "得说重锁了几个：{text}");
+        }
         assert!(
             !text.contains("**"),
             "传给界面的是纯文本，写 ** 会显示成两个星号"

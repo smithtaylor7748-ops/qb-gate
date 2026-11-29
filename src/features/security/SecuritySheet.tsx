@@ -1,3 +1,4 @@
+import { useIsMac } from "../../lib/platform";
 /**
  * 安全项的小窗。**全局只挂一份**，在 `Shell` 里。
  *
@@ -18,6 +19,7 @@ import { SHEET_KEY } from "./sheetState";
 export { openSecurity } from "./sheetState";
 
 export default function SecuritySheet() {
+  const mac = useIsMac();
   const [open, setOpen] = useSession<ObjectId | null>(SHEET_KEY, null);
   const current = OBJECTS.find((o) => o.id === open);
   return (
@@ -25,7 +27,9 @@ export default function SecuritySheet() {
       open={current !== undefined}
       onClose={() => setOpen(null)}
       size="wide"
-      headerActions={current?.id === "purity" ? <Ipv6Panel /> : undefined}
+      headerActions={
+        current?.id === "purity" && !mac ? <Ipv6Panel /> : undefined
+      }
       title={
         current ? (
           <span className="qb-modal-title">

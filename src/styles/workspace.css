@@ -1365,6 +1365,9 @@ input[type="checkbox"].ipv6-switch:disabled {
 .account-usage .notice {
   overflow-wrap: anywhere;
 }
+:root[data-platform="macos"] .account-usage .usage-footer {
+  flex: none;
+}
 .account-workspace .launchcol {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2005,7 +2008,8 @@ body:has(.official-page) {
   }
 }
 @container accounts (max-width: 700px) and (max-height: 840px) {
-  .account-usage .usage-footer {
+  /* Mac 线去掉了这条高度裁切（标记见 PlatformNotice），Windows 照旧。 */
+  :root:not([data-platform="macos"]) .account-usage .usage-footer {
     max-height: 24px;
     overflow: hidden;
   }

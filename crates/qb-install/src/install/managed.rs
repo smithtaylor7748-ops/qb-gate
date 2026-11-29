@@ -78,6 +78,12 @@ impl App {
     }
 
     pub fn exe_name(self) -> &'static str {
+        if cfg!(target_os = "macos") {
+            return match self {
+                App::ClaudeCode => "claude",
+                App::Codex => "codex",
+            };
+        }
         match self {
             App::ClaudeCode => "claude.exe",
             App::Codex => "codex.exe",
@@ -97,6 +103,12 @@ impl App {
     /// Claude Code 那个**必须是 `claude.exe.old.`** —— 跟 `inventory::stale_copies` 认的一致，
     /// 名字一漂，这份没有 Deny 的完整 exe 就永远不会被清掉（档案 §7.9）。
     fn backup_prefix(self) -> &'static str {
+        if cfg!(target_os = "macos") {
+            return match self {
+                App::ClaudeCode => "claude.old.",
+                App::Codex => "codex.old.",
+            };
+        }
         match self {
             App::ClaudeCode => "claude.exe.old.",
             App::Codex => "codex.exe.old.",
@@ -315,8 +327,14 @@ pub fn forbidden_reason(
     panel_dir: Option<&Path>,
 ) -> Option<String> {
     use crate::install::inventory::norm;
-    let d = format!("{}\\", norm(dir).trim_end_matches('\\'));
-    let under = |base: &Path| d.starts_with(&format!("{}\\", norm(base).trim_end_matches('\\')));
+    let separator = if cfg!(target_os = "macos") { '/' } else { '\\' };
+    let d = format!("{}{separator}", norm(dir).trim_end_matches(separator));
+    let under = |base: &Path| {
+        d.starts_with(&format!(
+            "{}{separator}",
+            norm(base).trim_end_matches(separator)
+        ))
+    };
 
     if let Some(p) = panel_dir {
         if under(p) {
@@ -329,9 +347,9 @@ pub fn forbidden_reason(
         }
     }
     if let Some(r) = roaming {
-        let rr = format!("{}\\", norm(r).trim_end_matches('\\'));
+        let rr = format!("{}{separator}", norm(r).trim_end_matches(separator));
         if let Some(rest) = d.strip_prefix(&rr) {
-            let first = rest.split('\\').next().unwrap_or("");
+            let first = rest.split(separator).next().unwrap_or("").to_lowercase();
             if first == "claude" || first.starts_with("claude-") {
                 return Some("这是 Claude 桌面端的资料目录，换一个目录。".into());
             }
@@ -480,6 +498,9 @@ fn is_sha256_hex(s: &str) -> bool {
 /// 本机是不是 ARM64。64 位面板在 ARM64 Windows 上跑在模拟层里，
 /// 进程自己看到的 `PROCESSOR_ARCHITECTURE` 可能是 AMD64 —— 那时装 x64 版，照样能跑（慢一点）。
 fn is_arm64() -> bool {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return true;
+    }
     ["PROCESSOR_ARCHITEW6432", "PROCESSOR_ARCHITECTURE"]
         .iter()
         .filter_map(|k| std::env::var(k).ok())
@@ -487,6 +508,9 @@ fn is_arm64() -> bool {
 }
 
 pub fn claude_platform(arm64: bool) -> &'static str {
+    if cfg!(target_os = "macos") {
+        return if arm64 { "darwin-arm64" } else { "darwin-x64" };
+    }
     if arm64 {
         "win32-arm64"
     } else {
@@ -495,6 +519,13 @@ pub fn claude_platform(arm64: bool) -> &'static str {
 }
 
 pub fn codex_asset(arm64: bool) -> &'static str {
+    if cfg!(target_os = "macos") {
+        return if arm64 {
+            "codex-aarch64-apple-darwin.tar.gz"
+        } else {
+            "codex-x86_64-apple-darwin.tar.gz"
+        };
+    }
     if arm64 {
         "codex-aarch64-pc-windows-msvc.exe.zip"
     } else {
@@ -518,7 +549,14 @@ pub fn parse_claude_manifest(json: &str, version: &str, platform: &str) -> Resul
         .ok_or_else(|| GateError::Other("官方清单里的 checksum 不是一个 SHA-256".into()))?;
     Ok(Release {
         version: version.to_string(),
-        url: format!("{CLAUDE_RELEASES}/{version}/{platform}/claude.exe"),
+        url: format!(
+            "{CLAUDE_RELEASES}/{version}/{platform}/{}",
+            if platform.starts_with("win32-") {
+                "claude.exe"
+            } else {
+                "claude"
+            }
+        ),
         sha256: Some(sha),
         size: p.get("size").and_then(|s| s.as_u64()),
     })
@@ -631,10 +669,83 @@ pub async fn codex_latest_version() -> Result<String> {
     Ok(codex_release().await?.version)
 }
 
+#[cfg(not(target_os = "macos"))]
 async fn codex_release() -> Result<Release> {
     let c = http()?;
     let json = get_text(&c, CODEX_LATEST_API).await?;
     parse_codex_release(&json, codex_asset(is_arm64()))
+}
+
+/// Mac：Mac CI 的共享出口常把 GitHub 匿名额度用完，所以这一条元数据请求允许显式给一个
+/// `QB_GATE_GITHUB_TOKEN`，限流时给出能看懂的提示。Windows 照旧走上面那条（行为不变）。
+#[cfg(target_os = "macos")]
+async fn codex_release() -> Result<Release> {
+    // Public unauthenticated requests normally suffice. Shared CI egress can
+    // exhaust GitHub's hourly quota, so callers may explicitly supply a token
+    // for this one metadata request. Never put it on the download client, and
+    // do not follow redirects from the authenticated endpoint.
+    let c = http_with(reqwest::redirect::Policy::none())?;
+    let mut request = c
+        .get(CODEX_LATEST_API)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    if let Ok(token) = std::env::var("QB_GATE_GITHUB_TOKEN") {
+        if !token.trim().is_empty() {
+            request = request.bearer_auth(token.trim());
+        }
+    }
+    let json = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let response = request.send().await?;
+        if let Some(message) = github_release_error(response.status(), response.headers()) {
+            return Err(GateError::Other(message));
+        }
+        Ok(response.error_for_status()?.text().await?)
+    })
+    .await
+    .map_err(|_| GateError::Other("GitHub 发布信息请求超过 60 秒，请稍后重试".into()))??;
+    parse_codex_release(&json, codex_asset(is_arm64()))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn github_release_error(
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+) -> Option<String> {
+    let numeric_header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+    };
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || (status == reqwest::StatusCode::FORBIDDEN
+            && (numeric_header("x-ratelimit-remaining") == Some(0)
+                || numeric_header("retry-after").is_some()))
+    {
+        let retry = numeric_header("retry-after")
+            .map(|seconds| format!("请在 {seconds} 秒后重试"))
+            .or_else(|| {
+                let seconds = i64::try_from(numeric_header("x-ratelimit-reset")?).ok()?;
+                let reset = chrono::DateTime::<chrono::Utc>::from_timestamp(seconds, 0)?;
+                Some(format!(
+                    "请在 {} UTC 后重试",
+                    reset.format("%Y-%m-%d %H:%M:%S")
+                ))
+            })
+            .unwrap_or_else(|| "请稍后重试".into());
+        return Some(format!(
+            "GitHub 发布信息接口限流（同一出口 IP 的请求共用额度）。{retry}；本次安装尚未下载程序。"
+        ));
+    }
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Some(
+            "GitHub 未接受发布信息查询凭据，请检查或移除 QB_GATE_GITHUB_TOKEN 后重试".into(),
+        );
+    }
+    if status.is_redirection() {
+        return Some("GitHub 发布信息接口返回了意外跳转，请稍后重试；查询凭据没有转发".into());
+    }
+    None
 }
 
 /// 下载到 `dest`，边下边算 SHA-256。返回算出来的哈希（小写十六进制）。
@@ -758,11 +869,60 @@ pub async fn unzip(zip: &Path, out: &Path) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-pub async fn unzip(_zip: &Path, _out: &Path) -> Result<()> {
-    Err(GateError::Other("只在 Windows 上可用".into()))
+pub async fn unzip(zip: &Path, out: &Path) -> Result<()> {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(zip)?)
+        .map_err(|e| GateError::Other(format!("ZIP 读取失败：{e}")))?;
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|e| GateError::Other(format!("ZIP 条目读取失败：{e}")))?;
+        let relative = entry
+            .enclosed_name()
+            .ok_or_else(|| GateError::Other("ZIP 包含越界路径".into()))?;
+        if entry.is_symlink() {
+            return Err(GateError::Other("ZIP 包含不受支持的符号链接".into()));
+        }
+        let destination = out.join(relative);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&destination)?;
+        } else {
+            if let Some(parent) = destination.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(destination)?;
+            std::io::copy(&mut entry, &mut file)?;
+        }
+    }
+    Ok(())
+}
+
+/// Extract only the expected executable. Archive paths, links and other members
+/// never become filesystem destinations.
+#[cfg(target_os = "macos")]
+async fn extract_codex_macos(archive: &Path, out: &Path) -> Result<PathBuf> {
+    let member = codex_asset(is_arm64()).trim_end_matches(".tar.gz");
+    let output = tokio::process::Command::new("/usr/bin/tar")
+        .env_remove("QB_GATE_GITHUB_TOKEN")
+        .arg("-xOf")
+        .arg(archive)
+        .arg(member)
+        .output()
+        .await?;
+    if !output.status.success() || output.stdout.is_empty() {
+        return Err(GateError::Other(
+            "Codex 归档中没有当前 Mac 架构的程序".into(),
+        ));
+    }
+    let binary = out.join("codex");
+    std::fs::write(&binary, output.stdout)?;
+    Ok(binary)
 }
 
 /// 解压目录里的全部 exe（往下最多两层）。
+#[cfg(not(target_os = "macos"))]
 fn exes_in(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![(dir.to_path_buf(), 0u32)];
@@ -892,8 +1052,19 @@ pub const TOTAL: u32 = 7;
 ///
 /// 已经装了就是升级：同一条路，旧的改名留底。
 pub async fn install(app: App, channel: &str, rep: &dyn ProgressSink) -> Result<InstallOutcome> {
+    install_into(app, channel, &app_dir_of(app), rep).await
+}
+
+/// The production installer with an explicit target directory. This does not
+/// update application settings; it also supports isolated native smoke checks.
+pub async fn install_into(
+    app: App,
+    channel: &str,
+    dir: &Path,
+    rep: &dyn ProgressSink,
+) -> Result<InstallOutcome> {
     let mut log = Vec::new();
-    let dir = app_dir_of(app);
+    let dir = dir.to_path_buf();
 
     rep.phase(1, "实测托管目录能不能上锁");
     let probe = probe_dir(&dir);
@@ -939,21 +1110,45 @@ pub async fn install(app: App, channel: &str, rep: &dyn ProgressSink) -> Result<
                 "下载下来的文件跟官方给的 SHA-256 对不上（应为 {want}，实际 {got}），已删除，没有装。"
             )));
         }
+        None if cfg!(target_os = "macos") => {
+            let _ = std::fs::remove_dir_all(&dl);
+            return Err(GateError::Other(
+                "官方未提供这个 Mac 发布包的 SHA-256，未安装。".into(),
+            ));
+        }
         None => log.push("GitHub 没给这个文件的 SHA-256，只能靠下面的数字签名核对".into()),
     }
 
     rep.phase(5, "核对数字签名");
-    let (bin, helpers) = match app {
+    let (bin, helpers): (PathBuf, Vec<PathBuf>) = match app {
         App::ClaudeCode => (file.clone(), Vec::new()),
         App::Codex => {
             let out = dl.join("extract");
             std::fs::create_dir_all(&out)?;
-            unzip(&file, &out).await?;
-            split_codex_exes(&exes_in(&out))
-                .ok_or_else(|| GateError::Other("解压出来的东西里找不到 Codex 主程序".into()))?
+            #[cfg(target_os = "macos")]
+            {
+                (extract_codex_macos(&file, &out).await?, Vec::new())
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                unzip(&file, &out).await?;
+                split_codex_exes(&exes_in(&out))
+                    .ok_or_else(|| GateError::Other("解压出来的东西里找不到 Codex 主程序".into()))?
+            }
         }
     };
+    #[cfg(target_os = "macos")]
+    let signer = {
+        use std::os::unix::fs::PermissionsExt;
+        // macOS releases may be ad-hoc signed. The official SHA-256 above is
+        // mandatory; do not misrepresent it as a publisher signature.
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))?;
+        log.push("已按官方发布摘要验证 Mac 程序，并设置执行权限".into());
+        Some("官方 SHA-256（非发布者签名）".to_string())
+    };
+    #[cfg(not(target_os = "macos"))]
     let signer = crate::signature::signer_of(&bin).await;
+    #[cfg(not(target_os = "macos"))]
     match crate::install::winget::signature_matches(signer.as_deref(), app.signer()) {
         Some(true) => log.push(format!("签名主体：{}", signer.clone().unwrap_or_default())),
         Some(false) => {
@@ -991,7 +1186,8 @@ pub async fn install(app: App, channel: &str, rep: &dyn ProgressSink) -> Result<
             h.clone(),
         ));
     }
-    if app == App::Codex
+    if cfg!(windows)
+        && app == App::Codex
         && ![
             "codex-command-runner.exe",
             "codex-windows-sandbox-setup.exe",
@@ -1049,6 +1245,9 @@ pub async fn install(app: App, channel: &str, rep: &dyn ProgressSink) -> Result<
 
 /// `a` 在 `b` 里面（或者就是 `b`）吗。大小写与斜杠不敏感。
 pub fn is_inside(a: &Path, b: &Path) -> bool {
+    if cfg!(target_os = "macos") && a.is_absolute() && b.is_absolute() {
+        return a.starts_with(b);
+    }
     use crate::install::inventory::norm;
     let a = format!("{}\\", norm(a).trim_end_matches('\\'));
     let b = format!("{}\\", norm(b).trim_end_matches('\\'));
@@ -1291,7 +1490,17 @@ pub async fn running_from(dir: &Path) -> Result<Vec<(u32, String)>> {
         .collect())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub async fn running_from(dir: &Path) -> Result<Vec<(u32, String)>> {
+    let key = canonical_key(dir);
+    Ok(qb_platform::macos::processes()?
+        .into_iter()
+        .filter(|process| is_inside_canon(&process.path, &key))
+        .map(|process| (process.pid, process.path.to_string_lossy().into_owned()))
+        .collect())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub async fn running_from(_dir: &Path) -> Result<Vec<(u32, String)>> {
     Ok(Vec::new())
 }
@@ -1300,6 +1509,9 @@ pub async fn running_from(_dir: &Path) -> Result<Vec<(u32, String)>> {
 /// 再去掉 `\\?\`（`\\?\UNC\` 还原成 `\\`）、统一小写反斜杠。解析不了（不存在）就按原样比。
 pub fn canonical_key(p: &Path) -> String {
     let real = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if cfg!(target_os = "macos") {
+        return real.to_string_lossy().into_owned();
+    }
     let s = real.to_string_lossy().to_string();
     let s = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{rest}")
@@ -1313,6 +1525,9 @@ pub fn canonical_key(p: &Path) -> String {
 
 /// `a` 规范化之后在 `dir_key`（已经是 [`canonical_key`]）里面吗。
 pub fn is_inside_canon(a: &Path, dir_key: &str) -> bool {
+    if cfg!(target_os = "macos") {
+        return Path::new(&canonical_key(a)).starts_with(Path::new(dir_key));
+    }
     let a = format!("{}\\", canonical_key(a));
     a.starts_with(&format!("{dir_key}\\"))
 }
@@ -1405,6 +1620,28 @@ pub enum Method {
 /// 别的包管理器里那一份该怎么卸（给人看的一句话）。**纯函数**，按路径认是谁装的。
 pub fn manager_uninstall_hint(path: &Path) -> String {
     const PKG: &str = "@anthropic-ai/claude-code";
+    if cfg!(target_os = "macos") {
+        let n = path.to_string_lossy();
+        if let Some(version) = n
+            .split_once("/.nvm/versions/node/")
+            .and_then(|(_, tail)| tail.split('/').next())
+        {
+            return format!("这一份装在 nvm 的 Node {version} 里：先 nvm use {version}，再 npm uninstall -g {PKG}");
+        }
+        for (component, command) in [
+            ("pnpm", "pnpm remove -g"),
+            (".pnpm", "pnpm remove -g"),
+            ("yarn", "yarn global remove"),
+            (".yarn", "yarn global remove"),
+            (".bun", "bun remove -g"),
+            (".volta", "volta uninstall"),
+        ] {
+            if path.components().any(|part| part.as_os_str() == component) {
+                return format!("请在原包管理器中运行 {command} {PKG}");
+            }
+        }
+        return format!("用装它的那个包管理器卸载 {PKG}");
+    }
     let n = crate::install::inventory::norm(path);
     if n.contains("\\pnpm\\") {
         format!("这一份是 pnpm 装的：在终端里跑 pnpm remove -g {PKG}")
@@ -1558,6 +1795,25 @@ pub fn plan_codex_externals(found: &[PathBuf], managed: &[PathBuf]) -> Vec<Exter
     let mut winget = false;
     for p in found {
         if inside_any(p, managed) {
+            continue;
+        }
+        if cfg!(target_os = "macos") {
+            // A native PATH entry can be a Homebrew/npm symlink. Removing the
+            // binary alone would leave its package manager's installation broken.
+            if p.components()
+                .any(|part| part.as_os_str().to_string_lossy().ends_with(".app"))
+            {
+                continue;
+            }
+            out.push(External {
+                app: App::Codex,
+                method: Method::Manual,
+                target: p.display().to_string(),
+                action: format!(
+                    "请通过安装这一份的 npm、Homebrew 或原安装器卸载：{}",
+                    p.display()
+                ),
+            });
             continue;
         }
         let n = norm(p);
@@ -1927,6 +2183,74 @@ fn same_path(a: &Path, b: &Path) -> bool {
 mod tests {
 
     #[test]
+    fn github_rate_limit_errors_use_reset_and_secondary_retry_headers() {
+        use reqwest::{header::HeaderMap, StatusCode};
+        let mut headers = HeaderMap::new();
+        headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        headers.insert("x-ratelimit-reset", "1700000000".parse().unwrap());
+        let message = github_release_error(StatusCode::FORBIDDEN, &headers).unwrap();
+        assert!(message.contains("限流"));
+        assert!(message.contains("2023-11-14 22:13:20 UTC"));
+        assert!(github_release_error(StatusCode::OK, &headers).is_none());
+
+        headers.clear();
+        headers.insert("retry-after", "120".parse().unwrap());
+        let message = github_release_error(StatusCode::FORBIDDEN, &headers).unwrap();
+        assert!(message.contains("120 秒"));
+        headers.insert("retry-after", "invalid".parse().unwrap());
+        let message = github_release_error(StatusCode::TOO_MANY_REQUESTS, &headers).unwrap();
+        assert!(message.contains("稍后重试"));
+        // An unrelated 403 must retain its ordinary HTTP error instead of
+        // claiming that a retry after the hourly quota resets will fix it.
+        assert!(github_release_error(StatusCode::FORBIDDEN, &headers).is_none());
+    }
+
+    #[test]
+    fn github_metadata_redirects_and_rejected_credentials_are_explicit_errors() {
+        use reqwest::{header::HeaderMap, StatusCode};
+        let headers = HeaderMap::new();
+        assert!(github_release_error(StatusCode::FOUND, &headers)
+            .unwrap()
+            .contains("没有转发"));
+        assert!(github_release_error(StatusCode::UNAUTHORIZED, &headers)
+            .unwrap()
+            .contains("QB_GATE_GITHUB_TOKEN"));
+        assert!(github_release_error(StatusCode::OK, &headers).is_none());
+    }
+
+    #[test]
+    fn macos_official_manifest_keeps_unix_filename_and_requires_checksum() {
+        let manifest =
+            serde_json::json!({"platforms":{"darwin-arm64":{"checksum":"a".repeat(64),"size":12}}});
+        let release =
+            parse_claude_manifest(&manifest.to_string(), "2.1.268", "darwin-arm64").unwrap();
+        assert_eq!(
+            release.url,
+            "https://downloads.claude.ai/claude-code-releases/2.1.268/darwin-arm64/claude"
+        );
+        assert_eq!(release.sha256, Some("a".repeat(64)));
+        assert!(parse_claude_manifest(
+            r#"{"platforms":{"darwin-arm64":{}}}"#,
+            "2.1.268",
+            "darwin-arm64"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn macos_codex_release_requires_the_exact_architecture_asset() {
+        let json = serde_json::json!({"tag_name":"rust-v1.0.0","assets":[
+            {"name":"codex-aarch64-apple-darwin.tar.gz","digest":format!("sha256:{}","b".repeat(64)),
+             "browser_download_url":"https://github.com/openai/codex/releases/download/rust-v1.0.0/codex-aarch64-apple-darwin.tar.gz"}]});
+        assert!(
+            parse_codex_release(&json.to_string(), "codex-aarch64-apple-darwin.tar.gz").is_ok()
+        );
+        assert!(
+            parse_codex_release(&json.to_string(), "codex-x86_64-apple-darwin.tar.gz").is_err()
+        );
+    }
+
+    #[test]
     fn relocating_to_the_same_directory_short_circuits() {
         // 不短路的话会走完整条迁移路径：清场、关进程、搬文件 ——
         // 使用者只是在设置里点了一下确认，对话全没了。
@@ -2041,14 +2365,14 @@ mod tests {
              "browser_download_url":"https://github.com/openai/codex/releases/download/rust-v0.154.0/codex-x86_64-pc-windows-msvc.exe.zip"},
             {"name":"codex-aarch64-pc-windows-msvc.exe.zip","size":1,
              "browser_download_url":"https://evil.example.com/codex.zip"}]}"#;
-        let r = parse_codex_release(json, codex_asset(false)).unwrap();
+        let r = parse_codex_release(json, "codex-x86_64-pc-windows-msvc.exe.zip").unwrap();
         assert_eq!(r.version, "0.154.0");
         assert_eq!(
             r.sha256.as_deref(),
             Some("53685f9f6bd171d4bd7d6c2be724fc04f6737a4001eb8471ec59824e5adc8042")
         );
         // 下载地址不在 openai/codex 下就不跟。
-        assert!(parse_codex_release(json, codex_asset(true)).is_err());
+        assert!(parse_codex_release(json, "codex-aarch64-pc-windows-msvc.exe.zip").is_err());
         assert!(parse_codex_release(json, "nope.zip").is_err());
     }
 
@@ -2073,7 +2397,7 @@ mod tests {
             .file_name()
             .unwrap()
             .to_string_lossy()
-            .starts_with("claude.exe.old."));
+            .starts_with(App::ClaudeCode.backup_prefix()));
 
         // 哈希对不上：回滚，旧的回到原位。
         let src2 = dir.join(".download").join("x.exe");
@@ -2191,6 +2515,7 @@ mod tests {
         assert!(!old.exists());
     }
 
+    #[cfg(windows)]
     #[test]
     fn inside_checks_are_case_and_slash_insensitive() {
         assert!(is_inside(Path::new(r"C:\A\b\c"), Path::new(r"c:/a/B")));
@@ -2198,6 +2523,7 @@ mod tests {
         assert!(!is_inside(Path::new(r"C:\AB"), Path::new(r"C:\A")));
     }
 
+    #[cfg(windows)]
     #[test]
     fn some_directories_are_never_acceptable_as_the_root() {
         let home = Path::new(r"C:\Users\me");
@@ -2223,6 +2549,53 @@ mod tests {
         assert!(why(r"C:\\Users\\me\\AppData\\Local\\ClaudeIpGate\\apps").is_none());
         assert!(why(r"D:\ClaudeApps").is_none());
         assert!(why(r"C:\Users\me\AppData\Roaming\Claude Code Tools").is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_install_directories_keep_account_and_application_data_separate() {
+        let home = Path::new("/Users/测试 User");
+        let roaming = home.join("Library/Application Support");
+        let panel = Path::new("/Applications/QB Gate.app/Contents/MacOS");
+        let forbidden = |path: &Path| {
+            forbidden_reason(
+                path,
+                Some(home),
+                Some(&roaming),
+                Some(&roaming),
+                Some(panel),
+            )
+            .is_some()
+        };
+        for path in [
+            home.join(".claude/apps"),
+            home.join(".local/bin"),
+            roaming.join("Claude-main/apps"),
+            roaming.join("Claude/apps"),
+            panel.join("apps"),
+        ] {
+            assert!(forbidden(&path), "{}", path.display());
+        }
+        assert!(!forbidden(&roaming.join("ClaudeIpGate/apps")));
+        assert!(!forbidden(&home.join(".claude-other/apps")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_canonical_directory_checks_follow_links_and_respect_components() {
+        let temp = Tmp::new("native-path");
+        let real = temp.0.join("真实 App Dir");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("claude"), "fixture").unwrap();
+        let alias = temp.0.join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let key = canonical_key(&real);
+        assert!(is_inside_canon(&alias.join("claude"), &key));
+        assert!(!is_inside_canon(
+            &temp.0.join("真实 App Directory/claude"),
+            &key
+        ));
+        assert!(is_inside_canon(&real, "/"));
     }
 
     #[cfg(windows)]
@@ -2323,6 +2696,7 @@ mod tests {
 
     /// 别的包管理器里那几份（阶段 7 · X3）：不删、不跑 `npm uninstall -g`（够不着），只告诉人去哪卸；
     /// 同一个管理器的两个 exe 只列一句，全局 Scoop 不跟用户那份的 `scoop uninstall` 混在一起。
+    #[cfg(windows)]
     #[test]
     fn copies_in_other_package_managers_become_instructions_not_deletions() {
         use crate::install::inventory::{Install, Kind};
@@ -2375,6 +2749,7 @@ mod tests {
         .contains("yarn global remove"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn codex_externals_skip_the_desktop_app_and_msix_copies() {
         let managed = &[
@@ -2404,15 +2779,58 @@ mod tests {
     #[test]
     fn codex_helpers_travel_with_the_main_binary() {
         // winget 清单实测：zip 里有三个 exe。只装主程序，Codex 的 Windows 沙箱就起不来。
-        let all = vec![
-            PathBuf::from(r"C:\x\codex-command-runner.exe"),
-            PathBuf::from(r"C:\x\codex-windows-sandbox-setup.exe"),
-            PathBuf::from(r"C:\x\codex-x86_64-pc-windows-msvc.exe"),
-        ];
+        let all = if cfg!(windows) {
+            vec![
+                PathBuf::from(r"C:\x\codex-command-runner.exe"),
+                PathBuf::from(r"C:\x\codex-windows-sandbox-setup.exe"),
+                PathBuf::from(r"C:\x\codex-x86_64-pc-windows-msvc.exe"),
+            ]
+        } else {
+            vec![
+                Path::new("fixture").join("codex-command-runner.exe"),
+                Path::new("fixture").join("codex-windows-sandbox-setup.exe"),
+                Path::new("fixture").join("codex-x86_64-pc-windows-msvc.exe"),
+            ]
+        };
         let (main, helpers) = split_codex_exes(&all).unwrap();
         assert!(main.ends_with("codex-x86_64-pc-windows-msvc.exe"));
         assert_eq!(helpers.len(), 2);
         assert!(split_codex_exes(&all[..2]).is_none(), "没有主程序就不装");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_external_codex_cleanup_preserves_bundles_and_package_manager_ownership() {
+        let managed = [PathBuf::from("/Users/Test/QB apps/codex")];
+        let paths = [
+            managed[0].join("codex"),
+            PathBuf::from("/Applications/Codex.app/Contents/Resources/codex"),
+            PathBuf::from("/opt/homebrew/bin/codex"),
+            PathBuf::from(
+                "/Users/Test/.nvm/versions/node/v24/lib/node_modules/@openai/codex/bin/codex.js",
+            ),
+        ];
+        let planned = plan_codex_externals(&paths, &managed);
+        assert_eq!(planned.len(), 2);
+        assert!(planned.iter().all(|entry| entry.method == Method::Manual));
+        assert_eq!(planned[0].target, paths[2].display().to_string());
+        assert_eq!(planned[1].target, paths[3].display().to_string());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_package_manager_hints_select_the_original_node_installation() {
+        assert!(manager_uninstall_hint(Path::new("/Users/Test/.nvm/versions/node/v24.1.0/lib/node_modules/@anthropic-ai/claude-code/cli.js")).contains("nvm use v24.1.0"));
+        for (path, command) in [
+            (
+                "/Users/Test/.volta/tools/image/packages/claude",
+                "volta uninstall",
+            ),
+            ("/Users/Test/.bun/install/global/claude", "bun remove -g"),
+            ("/Users/Test/Library/pnpm/global/claude", "pnpm remove -g"),
+        ] {
+            assert!(manager_uninstall_hint(Path::new(path)).contains(command));
+        }
     }
 
     #[test]

@@ -1,5 +1,9 @@
 # Changelog
 
+## 未发布
+
+- **Mac 线并进主线**：Mac 线（`a965a52` 到 `dc5d115`）的改动并入主线，以后同一份代码同时出 Windows 安装包与 Mac 预览包。平台差异用条件编译（Rust）和平台能力判断（前端）隔开，Windows 的行为、文字与安装包、`update.json` 文件名都不变；Mac 线对公共代码的修正凡会改变 Windows 判定的，只在 Mac 上启用。主线 0.25.13～0.25.17 的功能（Claude 酒馆 `claude-fable-5-2`、外部桥插件兼容、一键关闭按结果判成败、浏览器助手等）随之进入 Mac 源码，尚未在 Mac 上实测；只对 Windows 有意义的（系统执行锁、注册表与防火墙相关项）在 Mac 上照旧不显示，反重力 Hub 按账户换登录在 Mac 上暂不起作用（见已知限制）。CI：`macos.yml` / `macos-core.yml` 改为与 `ci.yml` 同样在推送与 PR 时运行；`release.yml` 不变，Mac 仍只发 `macos-v<版本>-preview.N` 预发布，不成为 latest。未出包，版本号不变。
+
 ## 0.25.17 — 2026-11-28
 
 - **反重力（Hub）也能按账户多开登录了**（2026-11-28）。原来账户槽位只换 IDE 的资料目录和 Gemini CLI 的 home，Hub 的登录在 Windows 凭据管理器里只有一份（`gemini:antigravity`）：新建了账户、起 Hub 看到的还是旧账户，在里面退出重登，旧账户跟着一起没了。现在每条账户多一枚「Hub」徽标：
@@ -94,6 +98,35 @@
 发布完成：`v0.25.14` 指向源码 `cc6cb2c3bc6067d86159f97e9b1cf9df278683ea`，[源码 CI](https://github.com/smithtaylor7748-ops/qb-gate/actions/runs/42872361798)及[安装包构建发布](https://github.com/smithtaylor7748-ops/qb-gate/actions/runs/42875161636)全部成功。公开 9 个附件的大小与 SHA-256 核验一致，固定名及版本化 EXE 为同一文件：**13,687,985 字节**，SHA-256 `3e2d224bfb28669d78aaff740b36a8079d74562364d7ef63140b3c6af911dd14`。`latest/update.json` 为 0.25.14，现有检查工具实测 0.25.13 能发现更新、0.25.14 不重复提示；未执行安装。
 
 [Mac 0.25.14-preview.1](https://github.com/smithtaylor7748-ops/qb-gate/releases/tag/macos-v0.25.14-preview.1) 同步发布，使用独立源码 `fa2ef63386f34dcf76a122bba7e5ce6722bbfbce`；完整10项原生作业及同源码Windows CI全部通过，真实DMG/WKWebView和9附件核验完成，详见 [Mac安装说明](docs/MACOS.zh-CN.md)。Mac 为 prerelease，Windows latest 仍为 `v0.25.14`。
+
+## 0.25.14 macOS 预览版 1 — 2026-11-10
+
+- **Mac 同步补充环境检测**：在出口一致性详情加入手动 STUN / IPv4 与 IPv6 HTTP 出口对照、Mihomo / Clash 运行规则核验、ASN 网络类型查询及 Claude 桌面语言配置检测。修复 WebRTC 不支持、异常、超时和旧报告的误通过；保留 Mac 现有网络适配，UA-CH 与本次请求 UA 的平台声明比较。旧 egress 缓存升至版本 2、signals 升至版本 1，等待手动重测。明确排除出口变化历史，结果只存内存、不参与门禁，控制密钥仅用于当次本机请求。
+
+应用版本 **0.25.14**，预览标签 **macos-v0.25.14-preview.1**。使用者已授权更新 Mac 安装包；本版已发布，标签指向 `fa2ef63386f34dcf76a122bba7e5ce6722bbfbce`。
+
+本地检查（Windows 主机运行 Mac 分支）：十项收工检查全部通过。Rust 全 workspace **3206 通过、0 失败、2 个既有忽略**；前端 **388 项 / 75 个文件**；UI **151 个响应式 / 主题组合 + 28 个交互流程**；另有 Mac 平台模拟 smoke，核对四项手动动作、输入传递、未知结果、密钥清空与不持久化。构建、IPC **362 个导出类型**、Clippy、Rust / 前端格式、发布一致性与公开源码扫描、cargo deny 均通过，npm audit **0 漏洞**。首轮完整运行中一项未改动的路由测试触发既有 500ms 时限；原断言与时限单独重跑通过，随后全量复跑通过，未调整测试或产品路由逻辑。
+
+远程验证：使用者授权后，源码提交 `b963a963b0f508705a4c9e288e37be9cb7df05a0` 已推至 `codex/macos-detection-20261110`，同提交的 [Mac 原生回归](https://github.com/smithtaylor7748-ops/qb-gate/actions/runs/42868567916) 与 [Windows / 供应链 CI](https://github.com/smithtaylor7748-ops/qb-gate/actions/runs/42868568031) 全部成功。Apple Silicon / macOS 15：Rust **3160 通过、0 失败、2 个既有忽略**；Windows：**3206 / 0 / 2**；两平台前端 **388 / 75 文件**、IPC **362**、UI **151 + 28** 均通过。Mac 另通过隔离原生运行时及四项补充检测的 Mac 界面 smoke。
+
+发布验证：[完整 Mac 构建](https://github.com/smithtaylor7748-ops/qb-gate/actions/runs/42872807949) 10 / 10 作业成功，[同源码 Windows CI](https://github.com/smithtaylor7748-ops/qb-gate/actions/runs/42872807878)全部成功，数量与上述源码回归一致。新 DMG 已通过真实挂载、arm64 / 签名、WKWebView 诊断 IPC、关闭唤回、配置持久化及隔离替换更新验收；[上传核验](https://github.com/smithtaylor7748-ops/qb-gate/actions/runs/42876933022)确认9个附件与原始产物一致。DMG SHA-256 为 `1a91c6afc2dc710b6f80d953e0454948e8c99cea3c68f3155fe781f3c3e8e69a`，公开下载已核对。补充检测使用隔离资料，不请求真实 STUN / ASN / 用户代理控制接口或真实账户；不替使用者安装或重启面板。
+
+## 0.25.12 macOS 预览版 2 — 2026-11-10
+
+- **修复 macOS 进程参数读取失败**：按内核 `KERN_ARGMAX` 上限分配读取缓冲区，避免固定 4 MiB 被系统以 `EINVAL` 拒绝后变成空参数，影响运行实例及资料目录识别。原生测试严格核验真实辅助进程参数，不记录参数内容。
+- **修复 macOS 检测的假通过与平台缺口**：启用 HTTP 客户端的系统代理读取；新增 Mac 系统代理、默认路由和 DNS 解析器路由的只读采集。PAC / 自动发现代理不执行，无法复现的 SOCKS / 接口限定代理与未知路由明确报告未知；DNS 证据不完整不再判通过或给满分。IPv6 上游失败、无效回复或只返回 IPv4 不再被当作“没有 IPv6”。未读取的浏览器管理策略与终端环境明确限定检查范围；旧 DNS、体检和出口一致性磁盘报告失效后要求重测。
+- **IP 锁增加真正的手动检测**：显式采集当前出口，IP 与判定来自同一次观察；首装可检测并添加当前 IP。检测本身不授予启动租约、不恢复手动暂停、不启动客户端或看门狗。Mac 页面补齐监督状态、复验重开、确认关闭与日志，明确没有 Windows 全局执行锁；Claude 会话内拦截补记日志，日志写失败仍拒绝请求。
+- **关闭等待期间变更的启动请求**：Terminal 准备或系统授权等待结束后，客户端开始运行前重新检查出口和门禁变更标记；等待期间关门、换 IP 或无法确认出口就拒绝启动。统一 Mac 工具查找与子进程 PATH，覆盖 Finder 启动及用户 nvm 目录；补识别官方原生 Claude 的版本命名二进制，仍需官方签名和既有范围规则才允许回收。
+- **Claude 官方检测统一读取槽位凭据**：主动账户检测与凭据状态复用 Mac 托管槽位对应的官方 Keychain 读取；拒绝或读取错误显示不可读取，不再把缺少 Windows 凭据文件当未登录。兼容秒、毫秒及 RFC3339 到期时间，避免文件时间戳缓存覆盖 Keychain 的当前状态；不读全局默认服务、不迁移或改写官方凭据。
+- **防止删除后同名新槽位继承旧登录**：Mac 删除槽位先持久化名称退役标记，删除准备失败只回滚本次标记；删除成功后拒绝同名及大小写 / Unicode 规范化变体重建，也检查旧版遗留的关联官方凭据。删除目录不等于官方退出，官方 Keychain 保留，退出需在 Claude Code 中完成；新建须用新槽位名。
+
+本版使用标签 `macos-v0.25.12-preview.2`，应用版本保持 0.25.12，适用于 Apple Silicon、macOS 13.3 及更新系统。核心修复的 [Mac 原生 CI](https://github.com/smithtaylor7748-ops/qb-gate/actions/runs/42810788872)通过：Rust 3114 项、前端 370 项、IPC 353 个类型、UI 151 个布局 / 主题场景与 27 个交互流程，以及原生网络采集、隔离 Keychain、受管进程和 nvm 验证。[下载安装与使用](docs/MACOS.zh-CN.md)。
+
+同一源码提交的 [Windows CI](https://github.com/smithtaylor7748-ops/qb-gate/actions/runs/42810788907)也已全部通过；包括完整测试、UI 回归和供应链检查。
+
+## 0.25.12 macOS 预览版 — 2026-11-10
+
+- **macOS Apple Silicon 预览版已发布**：[macos-v0.25.12-preview.1](https://github.com/smithtaylor7748-ops/qb-gate/releases/tag/macos-v0.25.12-preview.1)，产物源码为 `5f9703d19ab6602c2704ad704f282757d58190c3`，应用版本保持 0.25.12。适用 macOS 13.3+，实际在 macOS 15 arm64 完成原生应用、隔离 Keychain、进程、CLI 安装与酒馆 HTTP 验证；修复 Gemini 安装、缺失软件入口、URL 导入及 MiniMax 路径别名下的 npm 更新。尚未 Apple 公证；真实账号/额度、Terminal 首次授权和真实网络变化仍待验，Hermes 自动管理不支持。独立预览版手动下载，Windows 稳定版 latest 保持不变。详见 [Mac 安装与验证范围](docs/MACOS.zh-CN.md)。
 
 ## 0.25.13 — 2026-11-10
 

@@ -131,8 +131,20 @@ impl LaunchTarget {
 ///   上锁的只有根上的存根，而存根做的事就是挑最大的那个 `app-*` 起它（[`inventory::desktop_app_dir`] 同一套挑法）；
 /// * Codex：Store 版不在锁的清单里，跟官方起的是同一个。
 ///
+/// * macOS：没有执行锁，官方那份本来就能直接起，中转就起 [`resolve`] 给的同一份
+///   （Windows 的 `AnthropicClaude\app-*` 在 Mac 上不存在，复制副本也没有意义）。
+///   中转不验 IP、不持租约、hook 不写进中转目录，这几条在 Mac 上同样成立。
+///
 /// [`inventory::desktop_app_dir`]: crate::install::inventory::desktop_app_dir
 pub fn resolve_relay(target: LaunchTarget) -> Result<PathBuf> {
+    if cfg!(target_os = "macos") {
+        return match target {
+            LaunchTarget::Antigravity | LaunchTarget::AntigravityIde => {
+                Err(GateError::Other("反重力没有中转路径".into()))
+            }
+            _ => resolve(target),
+        };
+    }
     match target {
         LaunchTarget::ClaudeCode => relay_cli(),
         LaunchTarget::ClaudeDesktop => {
@@ -271,6 +283,12 @@ pub fn claude_code_env_with(
 /// **必须是 `AnthropicClaude\claude.exe` 这个根下的存根**，不能是 `app-*` 下那份：
 /// 后者是运行时副本，我们既不给它上锁，也不该绕过存根直接拉它 ——
 /// 存根负责挑当前版本，跳过去会在升级后指向旧版。
+#[cfg(target_os = "macos")]
+pub fn desktop_stub() -> Option<PathBuf> {
+    crate::install::macos_install::executable("Claude")
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn desktop_stub() -> Option<PathBuf> {
     let p = dirs::data_local_dir()?
         .join("AnthropicClaude")
@@ -292,6 +310,11 @@ pub fn resolve(target: LaunchTarget) -> Result<PathBuf> {
                 })
         }
         LaunchTarget::ClaudeDesktop => desktop_stub().ok_or_else(|| {
+            if cfg!(target_os = "macos") {
+                return GateError::Other(
+                    "找不到 Claude.app，请将官方 Mac 应用放进「应用程序」目录。".into(),
+                );
+            }
             GateError::Other(
                 "找不到 Claude 桌面端的启动存根（%LOCALAPPDATA%\\AnthropicClaude\\claude.exe）。\
                  没装的话先在「环境与安装」里装好；如果是 MSIX 方式装的，请从开始菜单打开 ——\
@@ -305,7 +328,11 @@ pub fn resolve(target: LaunchTarget) -> Result<PathBuf> {
             .executable
             .map(PathBuf::from)
             .ok_or_else(|| {
-                GateError::Other("未找到 Codex 桌面端，请先安装 Microsoft Store 桌面应用。".into())
+                GateError::Other(if cfg!(target_os = "macos") {
+                    "未找到 Codex.app，请将官方 Mac 应用放进「应用程序」目录。".into()
+                } else {
+                    "未找到 Codex 桌面端，请先安装 Microsoft Store 桌面应用。".into()
+                })
             }),
         // 跟检测、上锁共用 `install::antigravity` 那一张表。
         LaunchTarget::Antigravity | LaunchTarget::AntigravityIde => {

@@ -1513,6 +1513,14 @@
   color: var(--text);
   font-weight: 600;
 }
+/* Mac 线的排版修正：长来源名截断，不把整行挤出去。Windows 不打这个标记。 */
+:root[data-platform="macos"] .quota-source strong {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .quota-source > span {
   min-width: 0;
   overflow: hidden;

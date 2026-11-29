@@ -1,3 +1,4 @@
+import { useIsMac } from "../../lib/platform";
 /**
  * 第五个安全对象：**出口一致性**。
  *
@@ -166,13 +167,14 @@ function Row({
   undoable: boolean;
   onFix: (undo: boolean) => void;
 }) {
+  const mac = useIsMac();
   return (
     <div className="slotrow">
       <div className="slotrow-main">
         <span className="slotrow-label">{it.label}</span>
         <span className="slotrow-side">
           <Pill tone={TONE[it.state]}>{WORD[it.state]}</Pill>
-          {it.fixable && (
+          {it.fixable && !mac && (
             <Button
               size="sm"
               variant="primary"
@@ -183,7 +185,7 @@ function Row({
               修
             </Button>
           )}
-          {undoable && UNDOABLE.has(it.id) && (
+          {!mac && undoable && UNDOABLE.has(it.id) && (
             <Button
               size="sm"
               loading={busy === `${it.id}:undo`}

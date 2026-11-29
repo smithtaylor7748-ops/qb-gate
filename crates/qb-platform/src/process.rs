@@ -39,7 +39,13 @@ pub fn hidden_tokio(mut cmd: tokio::process::Command) -> tokio::process::Command
     cmd
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn hidden_tokio(mut cmd: tokio::process::Command) -> tokio::process::Command {
+    cmd.process_group(0);
+    cmd
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn hidden_tokio(cmd: tokio::process::Command) -> tokio::process::Command {
     cmd
 }
@@ -106,6 +112,8 @@ pub struct KillOnCloseJob(
     #[cfg(windows)] isize,
     // 保留终止前的进程句柄，跨 await / 取消仍能确认真正退出。
     #[cfg(windows)] std::sync::Mutex<Vec<std::os::windows::io::OwnedHandle>>,
+    // macOS 没有 Job 对象：记下自己起的进程组（组长 PID + 创建时间），关的时候按组收。
+    #[cfg(target_os = "macos")] std::sync::Mutex<Vec<(u32, u64)>>,
 );
 
 #[cfg(windows)]
@@ -338,7 +346,90 @@ unsafe impl Send for KillOnCloseJob {}
 #[cfg(windows)]
 unsafe impl Sync for KillOnCloseJob {}
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+impl KillOnCloseJob {
+    pub fn new() -> crate::error::Result<Self> {
+        Ok(Self(std::sync::Mutex::new(Vec::new())))
+    }
+    pub fn assign(&self, child: &tokio::process::Child) -> crate::error::Result<()> {
+        let pid = child
+            .id()
+            .ok_or_else(|| crate::error::GateError::Other("子进程已退出".into()))?;
+        let created = crate::macos::watch_child(pid)?;
+        self.0.lock().unwrap().push((pid, created));
+        Ok(())
+    }
+    pub fn terminate_all(&self) {
+        for (pid, created) in self.0.lock().unwrap().drain(..) {
+            let _ = crate::macos::stop_owned_group(pid, created);
+        }
+    }
+
+    /// 跟 Windows 版同一个承诺：整组都退完了才返回（主线 0.25.15 起的安装守卫要这一条）。
+    /// 先按组发结束指令，再等组里的成员全部消失；期限内没退完就报错，清单留着给 Drop 再收一次。
+    pub async fn terminate_and_wait(
+        &self,
+        timeout: std::time::Duration,
+    ) -> crate::error::Result<()> {
+        let groups = self.0.lock().unwrap().clone();
+        let deadline = tokio::time::Instant::now() + timeout;
+        let groups = tokio::task::spawn_blocking(move || {
+            for (pid, created) in &groups {
+                let _ = crate::macos::stop_owned_group(*pid, *created);
+            }
+            groups
+        })
+        .await
+        .map_err(|e| crate::error::GateError::Other(format!("结束安装进程的线程异常退出：{e}")))?;
+        while groups
+            .iter()
+            .any(|&(pid, created)| crate::macos::owned_group_alive(pid, created))
+        {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(crate::error::GateError::Other(
+                    "安装进程树尚未完全退出，请稍后重试更新。".into(),
+                ));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        self.0.lock().unwrap().clear();
+        Ok(())
+    }
+
+    /// 同步版本，只给取消时的 Drop 兜底用。
+    pub fn terminate_and_wait_blocking(
+        &self,
+        timeout: std::time::Duration,
+    ) -> crate::error::Result<()> {
+        let groups = self.0.lock().unwrap().clone();
+        let deadline = std::time::Instant::now() + timeout;
+        for (pid, created) in &groups {
+            let _ = crate::macos::stop_owned_group(*pid, *created);
+        }
+        while groups
+            .iter()
+            .any(|&(pid, created)| crate::macos::owned_group_alive(pid, created))
+        {
+            if std::time::Instant::now() >= deadline {
+                return Err(crate::error::GateError::Other(
+                    "安装进程树尚未完全退出，请稍后重试更新。".into(),
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        self.0.lock().unwrap().clear();
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for KillOnCloseJob {
+    fn drop(&mut self) {
+        self.terminate_all();
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 impl KillOnCloseJob {
     pub fn new() -> crate::error::Result<Self> {
         Ok(Self())

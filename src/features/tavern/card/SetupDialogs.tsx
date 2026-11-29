@@ -33,6 +33,7 @@ import {
   useToast,
 } from "../../../ui";
 import { errorText } from "./common";
+import { useIsMac } from "../../../lib/platform";
 
 const NODE_PAGE = "https://nodejs.org/";
 
@@ -441,6 +442,7 @@ function NodeChoice({
   have: string | null;
   need: string | null;
 }) {
+  const mac = useIsMac();
   if (!nodeShort)
     return (
       <Row>
@@ -464,9 +466,18 @@ function NodeChoice({
         </Checkbox>
       ) : (
         <p className="notice mt-1">
-          本机没有 winget：到{" "}
-          <ExternalLink href={NODE_PAGE}>nodejs.org</ExternalLink> 下载 LTS
-          版装上再来。
+          {mac ? (
+            <>
+              请先到 <ExternalLink href={NODE_PAGE}>nodejs.org</ExternalLink>{" "}
+              下载 LTS 版装上再来。
+            </>
+          ) : (
+            <>
+              本机没有 winget：到{" "}
+              <ExternalLink href={NODE_PAGE}>nodejs.org</ExternalLink> 下载 LTS
+              版装上再来。
+            </>
+          )}
         </p>
       )}
     </div>

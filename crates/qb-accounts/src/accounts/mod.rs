@@ -47,6 +47,7 @@
 use crate::error::{GateError, Result};
 use serde::Serialize;
 use ts_rs::TS;
+mod retirement;
 pub mod tokens;
 mod transaction;
 pub mod usage;
@@ -378,9 +379,21 @@ fn make_junction(link: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
-fn make_junction(_link: &Path, _target: &Path) -> Result<()> {
-    Err(GateError::Other("仅 Windows 支持".into()))
+#[cfg(unix)]
+fn make_junction(link: &Path, target: &Path) -> Result<()> {
+    std::os::unix::fs::symlink(target, link)?;
+    Ok(())
+}
+
+fn remove_junction(link: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        std::fs::remove_dir(link)
+    }
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(link)
+    }
 }
 
 // ---------------------------------------------------------------- 读状态
@@ -420,9 +433,18 @@ pub fn slots_in(r: &AccountRoots) -> Vec<Slot> {
             let dir = e.path();
             let profile = read_profile(&dir);
             let expiry = refresh_token_expiry(&dir);
+            // Mac 的官方登录在钥匙串里，要真读一次才知道；Windows 照旧只看文件在不在（行为不变）。
+            let (logged_in, login_problem) = if cfg!(target_os = "macos") {
+                match credential_store::read_checked(&dir) {
+                    Ok(value) => (value.is_some(), None),
+                    Err(error) => (false, Some(format!("登录状态未知：{error}"))),
+                }
+            } else {
+                (dir.join(".credentials.json").exists(), None)
+            };
             Some(Slot {
                 active: active.as_deref() == Some(label.as_str()),
-                logged_in: dir.join(".credentials.json").exists(),
+                logged_in,
                 cli_days_left: expiry.map(days_from),
                 account_uuid: profile
                     .as_ref()
@@ -448,7 +470,7 @@ pub fn slots_in(r: &AccountRoots) -> Vec<Slot> {
                         .and_then(|v| v.get("organizationUuid"))
                         .and_then(|v| v.as_str()),
                 ),
-                login_problem: None,
+                login_problem,
                 label,
             })
         })
@@ -502,8 +524,8 @@ pub fn desktop_state(r: &AccountRoots) -> DesktopState {
 /// **只看 refreshToken，不看 accessToken。** accessToken 8–12 小时过期是正常的，
 /// 客户端自己拿 refreshToken 静默换新，用户无感 —— 因此故意不为它报警。
 fn refresh_token_expiry(dir: &std::path::Path) -> Option<i64> {
-    let text = std::fs::read_to_string(dir.join(".credentials.json")).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let text = credential_store::read(dir)?;
+    let v: serde_json::Value = serde_json::from_slice(text.as_bytes()).ok()?;
     v.get("claudeAiOauth")?
         .get("refreshTokenExpiresAt")?
         .as_i64()
@@ -642,6 +664,16 @@ pub fn create_slot(r: &AccountRoots, label: &str) -> Result<CreateOutcome> {
     if std::fs::symlink_metadata(&dir).is_ok() {
         return Err(GateError::Other(format!("槽位 {label} 已经存在")));
     }
+    if cfg!(target_os = "macos") {
+        retirement::ensure_available(r, label)?;
+        // Also cover a name deleted by an older version, before retirement was
+        // recorded. Query only this managed slot's scoped official service.
+        if credential_store::read_checked(&dir)?.is_some() {
+            return Err(GateError::Other(format!(
+                "槽位名「{label}」仍有关联的官方登录凭据，不能作为空白槽位新建。请使用一个新的槽位名，以免继承旧登录。"
+            )));
+        }
+    }
     std::fs::create_dir_all(&dir)?;
 
     let mut notes = Vec::new();
@@ -667,7 +699,7 @@ pub struct DeleteOutcome {
     pub notes: Vec<String>,
 }
 
-/// 删掉一个槽位。**不可恢复** —— 那个账户在这台机器上要重新登录一次。
+/// 删掉一个槽位。目录不可恢复；Mac 官方 Keychain 不删除，旧槽位名不可重用。
 ///
 /// # ⛔ 当前激活的槽位一律拒删
 ///
@@ -724,15 +756,29 @@ pub fn delete_slot(r: &AccountRoots, label: &str, drop_desktop: bool) -> Result<
         .panel
         .join(format!(".deleting-{label}-{}", crate::config_io::id()));
     // 被占着时退避重试约 3 秒，还不行就报出是谁占着（`archive_dir`，三家共用）。
-    crate::archive_dir::move_dir(&dir, &staged).map_err(|e| {
+    let moved = if cfg!(target_os = "macos") {
+        retirement::stage_delete(r, label, &dir, &staged)
+    } else {
+        crate::archive_dir::move_dir(&dir, &staged)
+    };
+    moved.map_err(|e| {
         if crate::archive_dir::is_busy(&e) {
             e
+        } else if cfg!(target_os = "macos") {
+            GateError::Other(format!(
+                "槽位 {label} 删除准备失败（{e}），原槽位目录未删除。"
+            ))
         } else {
             GateError::Other(format!(
                 "槽位 {label} 的目录改不了名（{e}），一个文件都没动。"
             ))
         }
     })?;
+    if cfg!(target_os = "macos") {
+        notes.push(format!(
+            "槽位名「{label}」不再用于新建。官方钥匙串登录由 Claude Code 自己保管，删除目录不等于退出官方登录；新建账户请使用新的槽位名。"
+        ));
+    }
     removed.push(dir.display().to_string());
     if let Err(e) = std::fs::remove_dir_all(&staged) {
         notes.push(format!(
@@ -757,9 +803,11 @@ pub fn delete_slot(r: &AccountRoots, label: &str, drop_desktop: bool) -> Result<
             _ => {}
         }
     } else if r.desktop_dir(label).is_some_and(|d| d.is_dir()) {
-        notes.push(format!(
-            "桌面端资料 Claude-{label} 保留着。以后建同名槽位会接着用这一份。"
-        ));
+        notes.push(if cfg!(target_os = "macos") {
+            format!("桌面端资料 Claude-{label} 保留着；Mac 上不能重建同名槽位。")
+        } else {
+            format!("桌面端资料 Claude-{label} 保留着。以后建同名槽位会接着用这一份。")
+        });
     }
 
     Ok(DeleteOutcome {
@@ -1482,3 +1530,4 @@ pub fn slots_checked(r: &AccountRoots) -> Result<Vec<Slot>> {
         ))),
     }
 }
+pub mod credential_store;

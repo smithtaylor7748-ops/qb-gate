@@ -317,6 +317,7 @@ pub async fn resolve_claude() -> Vec<Resolved> {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum V6Exit {
     /// 三个只有 v6 的服务一个都连不上：这台机器没有 IPv6 出口。
+    /// （macOS 上体检把它判成「未知」：上游不可用不能当作本机没有 IPv6，见 `checkup::ipv6_item`。）
     None,
     /// 回来的是 IPv4：请求被代理接走了，本机没有自己的 v6 出口。
     ViaProxy { ip: String },
@@ -330,10 +331,18 @@ fn parse_ip(body: &str) -> Option<IpAddr> {
 
 /// 问一次 IPv6 出口；有 v6 出口时再查它落在哪个国家。
 pub async fn ipv6_exit(c: &reqwest::Client) -> V6Exit {
-    for url in V6_ONLY {
+    ipv6_exit_with_urls(c, V6_ONLY).await
+}
+
+async fn ipv6_exit_with_urls(c: &reqwest::Client, urls: &[&str]) -> V6Exit {
+    for url in urls {
         let Ok(resp) = c.get(*url).send().await else {
             continue;
         };
+        // macOS 线的修正：非 2xx 的回复不算回显（Windows 沿用 0.25.17）。
+        if cfg!(target_os = "macos") && !resp.status().is_success() {
+            continue;
+        }
         let Ok(text) = resp.text().await else {
             continue;
         };
@@ -353,14 +362,16 @@ pub async fn ipv6_exit(c: &reqwest::Client) -> V6Exit {
 }
 
 async fn v6_country(c: &reqwest::Client, ip: &str) -> Option<String> {
-    let text = c
+    let resp = c
         .get(format!("https://ipinfo.io/{ip}/country"))
         .send()
         .await
-        .ok()?
-        .text()
-        .await
         .ok()?;
+    // macOS 线的修正：错误页不当国家码解析（Windows 沿用 0.25.17）。
+    if cfg!(target_os = "macos") && !resp.status().is_success() {
+        return None;
+    }
+    let text = resp.text().await.ok()?;
     super::ip::normalize_country(&text)
 }
 
@@ -372,6 +383,33 @@ pub async fn ipv6_exit_direct() -> Result<V6Exit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn unavailable_or_invalid_ipv6_echo_is_unknown() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for response in ["HTTP/1.1 503 Service Unavailable\r\nContent-Length: 11\r\nConnection: close\r\n\r\n2001:db8::1", "HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\ninvalid"] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0u8; 2048];
+                stream.read(&mut request).await.unwrap();
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let url = format!("http://{addr}/");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(2))
+            .build()
+            .unwrap();
+        assert_eq!(
+            ipv6_exit_with_urls(&client, &[&url, &url]).await,
+            V6Exit::None
+        );
+        server.await.unwrap();
+    }
 
     fn o(status: Option<u16>, cf: bool) -> HttpOutcome {
         HttpOutcome {

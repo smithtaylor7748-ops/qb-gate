@@ -334,6 +334,16 @@ async fn run_step(step: &Step, rep: &dyn ProgressSink, log: &mut Vec<String>) ->
     match step {
         Step::Run { program, args, env } => {
             rep.phase(2, &step.shown());
+            #[cfg(target_os = "macos")]
+            let env = {
+                let mut env = env.clone();
+                if !env.iter().any(|(key, _)| key == "PATH") {
+                    let path = std::env::join_paths(crate::install::macos_install::path_dirs())
+                        .map_err(|e| GateError::Other(format!("CLI 的 PATH 无效：{e}")))?;
+                    env.push(("PATH".into(), path.to_string_lossy().into_owned()));
+                }
+                env
+            };
             let env: Vec<(&str, &str)> =
                 env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
             winget::run_streaming_env(&program.display().to_string(), args, &env, rep, 2, log).await
@@ -357,27 +367,45 @@ fn tail(log: &[String]) -> String {
 
 /// 用 npm 新装（`npm i -g <包>@latest`，PATH 上那个 npm）。装完回读核对。
 pub async fn install_npm(tool: CliTool, rep: &dyn ProgressSink) -> Result<String> {
-    rep.phase(1, "找 npm");
-    let r = Roots::current();
-    let step = cli_tools::npm_install_plan(tool, &r);
-    let mut log = Vec::new();
-    let ok = run_step(&step, rep, &mut log).await?;
-    rep.phase(3, "回读核对");
-    let found = cli_tools::scan(tool, &Roots::current());
-    match cli_tools::default_install(&found).or(found.first()) {
-        Some(i) => Ok(format!(
-            "{} {} 已装好（{}）：{}",
+    #[cfg(target_os = "macos")]
+    {
+        let install = crate::install::macos_cli_tools::install_into(
+            tool,
+            &crate::install::macos_cli_tools::directory(tool),
+            rep,
+        )
+        .await?;
+        Ok(format!(
+            "{} {} 已装好（QB Gate 托管目录）：{}",
             tool.label(),
-            i.version.clone().unwrap_or_else(|| "版本读不出".into()),
-            i.source.label(),
-            i.path.display()
-        )),
-        None => Err(GateError::Other(format!(
-            "npm {}，但哪儿都找不到 {}（npm 装到了一个不在 PATH 上的前缀？）。npm 最后几行：{}",
-            if ok { "报告成功" } else { "没有成功" },
-            tool.command(),
-            tail(&log)
-        ))),
+            install.version.unwrap_or_default(),
+            install.path.display()
+        ))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        rep.phase(1, "找 npm");
+        let r = Roots::current();
+        let step = cli_tools::npm_install_plan(tool, &r);
+        let mut log = Vec::new();
+        let ok = run_step(&step, rep, &mut log).await?;
+        rep.phase(3, "回读核对");
+        let found = cli_tools::scan(tool, &Roots::current());
+        match cli_tools::default_install(&found).or(found.first()) {
+            Some(i) => Ok(format!(
+                "{} {} 已装好（{}）：{}",
+                tool.label(),
+                i.version.clone().unwrap_or_else(|| "版本读不出".into()),
+                i.source.label(),
+                i.path.display()
+            )),
+            None => Err(GateError::Other(format!(
+                "npm {}，但哪儿都找不到 {}（npm 装到了一个不在 PATH 上的前缀？）。npm 最后几行：{}",
+                if ok { "报告成功" } else { "没有成功" },
+                tool.command(),
+                tail(&log)
+            ))),
+        }
     }
 }
 
@@ -387,6 +415,16 @@ pub async fn update(tool: CliTool, rep: &dyn ProgressSink) -> Result<String> {
     let r = Roots::current();
     let installs = cli_tools::scan(tool, &r);
     let before = cli_tools::default_install(&installs).cloned();
+    #[cfg(target_os = "macos")]
+    if before
+        .as_ref()
+        .is_some_and(|i| crate::install::macos_cli_tools::owns(tool, &i.path))
+    {
+        crate::install::macos_cli_tools::prepare_manifest(
+            tool,
+            &crate::install::macos_cli_tools::directory(tool),
+        )?;
+    }
     let step = cli_tools::update_plan(tool, &installs, &r);
     let mut log = Vec::new();
     let ok = run_step(&step, rep, &mut log).await?;
@@ -659,6 +697,9 @@ pub async fn script_run(
     sha256: &str,
     rep: &dyn ProgressSink,
 ) -> Result<String> {
+    if cfg!(target_os = "macos") {
+        return Err(GateError::Other("macOS 不运行 Windows PowerShell 安装脚本，请使用 npm 安装或工具官方的 macOS 安装方式。".into()));
+    }
     rep.phase(1, "核对要跑的是你看过的那一份");
     let (meta, ps1) = staged_script(dir, id, sha256)?;
     let args: Vec<String> = [
@@ -855,11 +896,18 @@ mod tests {
             assert_eq!(t.install.kind, StepKind::Manual);
         }
         let hermes = s.tools.iter().find(|t| t.tool == CliTool::Hermes).unwrap();
-        assert!(hermes
-            .script_url
-            .as_deref()
-            .unwrap()
-            .ends_with("install.ps1"));
+        if cfg!(windows) {
+            assert!(hermes
+                .script_url
+                .as_deref()
+                .unwrap()
+                .ends_with("install.ps1"));
+        } else {
+            assert!(
+                hermes.script_url.is_none(),
+                "Windows installer is not offered on Unix"
+            );
+        }
         assert!(hermes.npm_package.is_none());
     }
 }

@@ -3,12 +3,14 @@
  */
 import { useCallback } from "react";
 
-import type { DnsReport, GateStatus, Risk } from "../../lib/api";
+import { api, type DnsReport, type GateStatus, type Risk } from "../../lib/api";
 import { markStep } from "../../lib/progress";
 import { R } from "../../lib/resources";
 import type { ScanResult } from "../../lib/signals";
+import type { PlatformCapabilities } from "../../lib/generated/PlatformCapabilities";
 import {
   getSession,
+  invalidate,
   peek,
   refresh,
   setSession,
@@ -16,6 +18,11 @@ import {
   useSession,
 } from "../../lib/store";
 import { useToast } from "../../ui";
+
+/** 平台读数没到时按 Windows 算，Windows 的检测流程跟并线前一样。 */
+function isMac(): boolean {
+  return peek<PlatformCapabilities>("platform")?.os === "macos";
+}
 
 export const CHECK_IDS = [
   "purity",
@@ -190,6 +197,13 @@ const BODY: Record<CheckId, (toast: Toast) => Promise<void>> = {
     // 要拿刚回来的结果得直接读缓存。
     const r = peek<DnsReport>("dns");
     if (!r) return;
+    // 「尚不能判定」是 Mac 线的判法；Windows 维持并线前的提示与结论。
+    const mac = isMac();
+    const unknown =
+      mac &&
+      r.score === null &&
+      r.adapters_safe !== false &&
+      !r.resolvers.some((resolver) => resolver.is_domestic);
     const risk: Risk = r.passed
       ? "low"
       : r.findings.length > 1
@@ -197,13 +211,18 @@ const BODY: Record<CheckId, (toast: Toast) => Promise<void>> = {
         : "medium";
     await markStep(
       "dns",
-      r.passed ? "passed" : "failed",
+      r.passed ? "passed" : unknown ? "pending" : "failed",
       risk,
       r.passed
-        ? "简易检测通过，未发现配置层或解析层泄露"
-        : `发现 ${r.findings.length} 项：${r.findings[0]}`,
+        ? mac
+          ? "本轮系统解析回显与已检查的 DNS 路由未发现泄露"
+          : "简易检测通过，未发现配置层或解析层泄露"
+        : unknown
+          ? `尚不能判定：${r.findings[0] ?? r.adapters_note}`
+          : `发现 ${r.findings.length} 项：${r.findings[0]}`,
     );
-    if (r.passed) toast.ok("未发现泄露");
+    if (r.passed) toast.ok(mac ? "已检查的路径未发现泄露" : "未发现泄露");
+    else if (unknown) toast.info("DNS 检测尚不能判定，请查看缺失的证据");
     else toast.error(`发现 ${r.findings.length} 项问题`);
   },
 
@@ -219,6 +238,12 @@ const BODY: Record<CheckId, (toast: Toast) => Promise<void>> = {
   },
 
   async iplock(toast) {
+    if (isMac()) {
+      // Mac：先让后端实测一次出口再读状态（Windows 的状态本身就是实时读的，维持原样）。
+      await api.gateCheck();
+      // The inspection changed the backend observation. An older status poll must not win.
+      invalidate("gate");
+    }
     await refresh("gate");
     const risk = await recordGate();
     if (risk === "high") toast.error("门禁不会放行当前出口");
