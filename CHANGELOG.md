@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.25.18 — 2026-12-04
+
+- **修掉概览页与用量明细页每分钟把全部历史会话从头读一遍的性能问题**（2026-12-04）。长期使用后 `~\.claude\projects`、桌面端 `claude-code-sessions`、Codex 与反重力记录可长到数 GB（较 v0.20 早期实测涨了 65 倍以上）；原来三张概览页用量卡与 `/usage` 页都用裸 `setInterval(60_000)`，面板缩到托盘或最小化后依然每分钟全量重读，且按行分配 `String`、无旧标记的 2.1.271+ 转写额外整份读第二遍，实测 57 小时累计从系统文件缓存读了 39.5 TB、常驻占 1–2 核并造成整机卡顿。
+  - **后端进程内增量缓存（只放内存、不落盘）**：Claude 转写、桌面端 `OwnerIndex`（`local_*.json`）、Codex rollout、反重力 SQLite 记录库（连同 `-wal` / `-journal`）全部按「路径 + 长度 + 修改时间」缓存。文件未变时零磁盘读；追加写长的 `.jsonl` 核对开头与上次已提交偏移紧前面各 256 字节锚点无误后增量续读，核对不上、变短或同长改写则整份重读；半行尾部单独暂存、删掉的文件与目录及时移出缓存。
+  - **字节级读行 + 单遍归属 + 并发合并**：读行改用复用 `Vec<u8>` 缓冲并在原始字节里粗筛标记，命中才校验 UTF-8 与零 DOM 解析（保持坏编码行跳过、其他读错停读该文件的语义）；默认目录第 ③ 级 `ownerAccountUuid`（含「无标记」）在读用量同一遍里顺带缓存；同类扫描经进程内互斥锁串行化（**绝不拿 `operations::exclusive()`**，不挡看门狗），概览卡、明细页、手动刷新并发进来只扫一次。
+  - **常驻内存与实测**：重复模型名、项目名、账户 uuid 用 `Arc<str>` 共享，每条唯一回复约 190 字节。新增只读基准 `crates/qb-accounts/examples/token-scan-bench.rs`（不开库、不写文件），在真实约 5.9 GB / 739 份转写（9.1 万条唯一回复）上实测：冷扫读取 5,871 MB（6.2 秒），`TranscriptCache` 占约 16.5 MB、`OwnerIndexCache` 约 0.12 MB；热扫读取 **0 字节（0.0000%）**、耗时 **35.4 ms**（`OwnerIndex` 热扫 1.7 ms）。
+  - **前端防重叠与后台停表**：三张概览页用量卡（Claude / 反重力 / Codex）与 `/usage` 页统一改用 `useVisiblePoll` —— 上一轮未回来不发下一轮、手动刷新按钮在请求中保持禁用且归并到在途请求、页面隐藏（最小化 / 缩到托盘）时停止轮询、回到前台立刻读一次，同时保留 60 秒定时器让「今天」继续前进。
+
+检查（2026-12-04）：`cargo test --workspace` **3300** 条全过（较 0.25.17 增加 11 条：覆盖 `scan_cache`、Claude 转写缓存与 `OwnerIndex` 缓存、Codex 与反重力含 WAL 缓存的追加 / 改写 / 截短 / 同长改写 / 半行 / 增删逐项一致、零重读与两线程并发只扫一次；架构护栏 `architecture.rs` 17 条通过）；`cargo clippy --workspace --lib -- -D warnings`、`cargo clippy -p qb-accounts --example token-scan-bench -- -D warnings`、`cargo fmt --all -- --check`、`cargo deny check` 通过；前端 `npm test` **378** 条（新增 `useVisiblePoll` 与 `AccountUsageCard` / `Usage` 假定时器防重叠与后台停表 6 条）、`npm run build`、`types:check`（378 个导出类型一致）、`format:check`、`release:check`（1749 份公开源文件无私密路径/凭据）通过；`test:ui` **163 个响应式 / 主题组合 + 30 个交互流程**通过；实机只读基准 `token-scan-bench` 在真实 `~/.claude/projects` 上通过（热扫 0 字节 / 35.4 ms）。未在安装版面板上替换真机二进制。
+
 ## 0.25.17 — 2026-11-28
 
 - **反重力（Hub）也能按账户多开登录了**（2026-11-28）。原来账户槽位只换 IDE 的资料目录和 Gemini CLI 的 home，Hub 的登录在 Windows 凭据管理器里只有一份（`gemini:antigravity`）：新建了账户、起 Hub 看到的还是旧账户，在里面退出重登，旧账户跟着一起没了。现在每条账户多一枚「Hub」徽标：

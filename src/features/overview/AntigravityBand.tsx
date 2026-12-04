@@ -91,6 +91,7 @@ import { credentialApi } from "../../lib/credentials";
 import QuotaRefreshAll from "./QuotaRefreshAll";
 import type { TavernGeminiQuota as CliQuota } from "../../lib/generated/TavernGeminiQuota";
 import { resetPassed, useQuotaClock } from "../../lib/quotaClock";
+import { useVisiblePoll } from "../../lib/useVisiblePoll";
 import QuotaCountdown from "./QuotaCountdown";
 
 const PER_PAGE = 4;
@@ -1403,44 +1404,25 @@ function AntigravityUsageCard({
   hubIdentityError: string | null;
 }) {
   const [days, setDays] = useState<number>(1);
-  const [data, setData] = useState<AntigravityUsage | null>(null);
-  const [err, setErr] = useState("");
-  const [busy, setBusy] = useState(false);
   const now = useQuotaClock();
   const [geminiQuota, setGeminiQuota] = useState<TavernGeminiQuota | null>(
     null,
   );
   const [geminiQuotaError, setGeminiQuotaError] = useState("");
   const [geminiBusy, setGeminiBusy] = useState(false);
-  const load = useCallback(
-    async (signal?: { cancelled: boolean }) => {
-      setBusy(true);
-      setErr("");
-      try {
-        const r = await antigravityApi.usage(days);
-        if (!signal?.cancelled) {
-          setData(r);
-        }
-      } catch (e) {
-        if (!signal?.cancelled)
-          setErr(e instanceof Error ? e.message : String(e));
-      } finally {
-        if (!signal?.cancelled) setBusy(false);
-      }
-    },
-    [days],
-  );
-  useEffect(() => {
-    setData(null);
-    const signal = { cancelled: false };
-    void load(signal);
-    // ⛔ 这个定时器是这张卡的正确性的一部分：一个叫「今天」的数字不会自己往前走。
-    const timer = window.setInterval(() => void load(signal), 60_000);
-    return () => {
-      signal.cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [load]);
+  // ⛔ 这个定时器是这张卡的正确性的一部分：一个叫「今天」的数字不会自己往前走。
+  // `useVisiblePoll` 保证上一轮未回来不重叠、页面隐藏时停表、回到前台立刻读一次。
+  const {
+    data,
+    error: err,
+    busy,
+    refresh,
+  } = useVisiblePoll<AntigravityUsage>({
+    enabled: true,
+    intervalMs: 60_000,
+    key: String(days),
+    fetcher: () => antigravityApi.usage(days),
+  });
 
   // Gemini CLI 的联网额度：⛔ 只手动刷新（2026-09-23 使用者定的）。
   // 挂载、切账户时只读「最近一次」问到的（`false`，后端绝不联网）；那一格的「刷新」才联网。
@@ -1597,7 +1579,7 @@ function AntigravityUsageCard({
             loading={busy}
             aria-label="立刻重算反重力用量"
             title="立刻重算本机用量（不联网）。后台每分钟也会自己读一次。联网额度在下面各格与账户行上的刷新里。"
-            onClick={() => void load()}
+            onClick={() => void refresh()}
           />
         </span>
       </div>

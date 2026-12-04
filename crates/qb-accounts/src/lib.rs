@@ -32,6 +32,7 @@ pub use qb_platform::{config_io, process};
 pub mod accounts;
 pub mod archive_dir;
 pub mod residue;
+pub(crate) mod scan_cache;
 
 pub mod antigravity;
 pub mod codex;

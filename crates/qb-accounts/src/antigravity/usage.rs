@@ -54,10 +54,13 @@
 
 use super::proto::{timestamp_secs, Message};
 use crate::accounts::tokens::TokenBucket;
+pub use crate::scan_cache::ScanStats;
+use crate::scan_cache::{sidecar_path, FileStamp, StringInterner};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use ts_rs::TS;
 
 /// 一次扫描的结果。计数不是装饰：它们是「这份统计覆盖了多少」的证据。
@@ -211,42 +214,261 @@ pub fn bucketize(gens: &[Generation]) -> Vec<TokenBucket> {
     map.into_values().collect()
 }
 
-/// 扫这些目录里的全部 `.db`。
-pub fn scan(dirs: &[PathBuf]) -> AntigravityUsageScan {
-    let mut out = AntigravityUsageScan {
-        scanned_dirs: dirs.iter().map(|d| d.display().to_string()).collect(),
-        ..Default::default()
-    };
-    let mut gens: Vec<Generation> = Vec::new();
-    // 对话 id 就是文件名。`antigravity-backup\` 这种整目录备份会让同一段对话出现两次 ——
-    // 只数第一份（目录按名字排序，正本 `antigravity` 排在备份前面）。
-    let mut seen: std::collections::HashSet<std::ffi::OsString> = std::collections::HashSet::new();
-    for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            out.files_failed += 1;
-            continue;
-        };
-        let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
-        paths.sort();
-        for p in paths {
-            match p.extension().and_then(|e| e.to_str()) {
-                Some("db") if !seen.insert(p.file_name().unwrap_or_default().to_os_string()) => {
-                    out.duplicates += 1;
-                }
-                Some("db") => match read_db(&p, &mut out.incomplete) {
-                    Ok(mut g) => {
-                        out.files_read += 1;
-                        gens.append(&mut g);
-                    }
-                    Err(_) => out.files_failed += 1,
-                },
-                Some("pb") => out.legacy_skipped += 1,
-                _ => {}
-            }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DbStamp {
+    db: FileStamp,
+    wal: Option<FileStamp>,
+    journal: Option<FileStamp>,
+}
+
+impl DbStamp {
+    fn of(path: &Path) -> Option<Self> {
+        Some(Self {
+            db: FileStamp::from_path(path)?,
+            wal: FileStamp::from_path(&sidecar_path(path, "-wal")),
+            journal: FileStamp::from_path(&sidecar_path(path, "-journal")),
+        })
+    }
+
+    fn total_bytes(self) -> u64 {
+        self.db.len + self.wal.map_or(0, |s| s.len) + self.journal.map_or(0, |s| s.len)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CachedGeneration {
+    at: i64,
+    model: Arc<str>,
+    system: u64,
+    input: u64,
+    output: u64,
+    cached: u64,
+}
+
+#[derive(Debug, Clone)]
+struct CachedDb {
+    stamp: DbStamp,
+    generations: Vec<CachedGeneration>,
+    incomplete: u32,
+}
+
+/// 反重力对话记录库的进程内缓存：键是 `.db`（以及 `-wal` / `-journal`）的长度与修改时间。
+///
+/// WAL 模式下语言服务器的新写入落在 `<对话>.db-wal` 里，主 `.db` 在 checkpoint 前不会变；
+/// 把 `-wal` / `-journal` 一起纳入指纹，既不漏新写入，也不对静止的历史库重复开 SQLite。
+#[derive(Debug, Default)]
+pub struct AntigravityUsageCache {
+    files: HashMap<PathBuf, CachedDb>,
+    root_files: HashMap<PathBuf, HashSet<PathBuf>>,
+    models: StringInterner,
+}
+
+fn global_antigravity_cache() -> &'static Mutex<AntigravityUsageCache> {
+    static CACHE: OnceLock<Mutex<AntigravityUsageCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(AntigravityUsageCache::default()))
+}
+
+fn bucketize_cached(entries: &[&CachedDb]) -> Vec<TokenBucket> {
+    let mut map: BTreeMap<(String, String), TokenBucket> = BTreeMap::new();
+    for db in entries {
+        for g in &db.generations {
+            let Some(day) = local_day(g.at) else { continue };
+            let b = map
+                .entry((day.clone(), g.model.to_string()))
+                .or_insert_with(|| TokenBucket {
+                    day,
+                    model: g.model.to_string(),
+                    input: 0,
+                    output: 0,
+                    cache_write: 0,
+                    cache_write_1h: 0,
+                    cache_read: 0,
+                    messages: 0,
+                });
+            b.input += (g.system + g.input) as i64;
+            b.output += g.output as i64;
+            b.cache_read += g.cached as i64;
+            b.messages += 1;
         }
     }
-    out.buckets = bucketize(&gens);
-    out
+    map.into_values().collect()
+}
+
+impl AntigravityUsageCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn scan(&mut self, dirs: &[PathBuf]) -> (AntigravityUsageScan, ScanStats) {
+        self.scan_hooked(dirs, None)
+    }
+
+    fn scan_hooked(
+        &mut self,
+        dirs: &[PathBuf],
+        on_db_open: Option<&dyn Fn(&Path)>,
+    ) -> (AntigravityUsageScan, ScanStats) {
+        let mut out = AntigravityUsageScan {
+            scanned_dirs: dirs.iter().map(|d| d.display().to_string()).collect(),
+            ..Default::default()
+        };
+        let mut stats = ScanStats::default();
+        // 对话 id 就是文件名。`antigravity-backup\` 这种整目录备份会让同一段对话出现两次 ——
+        // 只数第一份（目录按名字排序，正本 `antigravity` 排在备份前面）。
+        let mut seen_names: HashSet<std::ffi::OsString> = HashSet::new();
+        let mut scanned_roots: HashSet<PathBuf> = HashSet::new();
+        let mut cached_paths: Vec<PathBuf> = Vec::new();
+        let mut ephemeral: Vec<CachedDb> = Vec::new();
+
+        for dir in dirs {
+            scanned_roots.insert(dir.clone());
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                out.files_failed += 1;
+                if let Some(old) = self.root_files.remove(dir) {
+                    for p in old {
+                        self.files.remove(&p);
+                    }
+                }
+                continue;
+            };
+            let mut paths: Vec<PathBuf> =
+                entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+            paths.sort();
+            let mut seen_in_dir: HashSet<PathBuf> = HashSet::new();
+            for p in paths {
+                match p.extension().and_then(|e| e.to_str()) {
+                    Some("db")
+                        if !seen_names.insert(p.file_name().unwrap_or_default().to_os_string()) =>
+                    {
+                        out.duplicates += 1;
+                    }
+                    Some("db") => {
+                        seen_in_dir.insert(p.clone());
+                        let stamp_before = DbStamp::of(&p);
+                        if let Some(stamp) = stamp_before {
+                            if let Some(existing) = self.files.get(&p).filter(|c| c.stamp == stamp)
+                            {
+                                stats.files_cache_hit += 1;
+                                out.files_read += 1;
+                                out.incomplete += existing.incomplete;
+                                cached_paths.push(p);
+                                continue;
+                            }
+                        }
+
+                        if let Some(hook) = on_db_open {
+                            hook(&p);
+                        }
+                        let mut incomplete = 0_u32;
+                        match read_db(&p, &mut incomplete) {
+                            Ok(gens) => {
+                                stats.files_full_read += 1;
+                                stats.bytes_read += stamp_before.map_or(0, DbStamp::total_bytes);
+                                out.files_read += 1;
+                                out.incomplete += incomplete;
+                                let cached_gens: Vec<CachedGeneration> = gens
+                                    .into_iter()
+                                    .map(|g| CachedGeneration {
+                                        at: g.at,
+                                        model: self.models.intern(&g.model),
+                                        system: g.system,
+                                        input: g.input,
+                                        output: g.output,
+                                        cached: g.cached,
+                                    })
+                                    .collect();
+                                let stamp_after = DbStamp::of(&p);
+                                if let (Some(before), Some(after)) = (stamp_before, stamp_after) {
+                                    if before == after {
+                                        self.files.insert(
+                                            p.clone(),
+                                            CachedDb {
+                                                stamp: after,
+                                                generations: cached_gens,
+                                                incomplete,
+                                            },
+                                        );
+                                        cached_paths.push(p);
+                                        continue;
+                                    }
+                                }
+                                // 读库期间 `-wal` / `.db` 变了或缺少时间戳：不缓存这半拍快照，下次再核。
+                                self.files.remove(&p);
+                                ephemeral.push(CachedDb {
+                                    stamp: stamp_before.unwrap_or(DbStamp {
+                                        db: FileStamp {
+                                            len: 0,
+                                            modified: std::time::UNIX_EPOCH,
+                                        },
+                                        wal: None,
+                                        journal: None,
+                                    }),
+                                    generations: cached_gens,
+                                    incomplete,
+                                });
+                            }
+                            Err(_) => {
+                                self.files.remove(&p);
+                                out.files_failed += 1;
+                            }
+                        }
+                    }
+                    Some("pb") => out.legacy_skipped += 1,
+                    _ => {}
+                }
+            }
+            if let Some(old) = self.root_files.insert(dir.clone(), seen_in_dir) {
+                let current = &self.root_files[dir];
+                for removed in old.difference(current) {
+                    self.files.remove(removed);
+                }
+            }
+        }
+
+        let stale: Vec<PathBuf> = self
+            .root_files
+            .keys()
+            .filter(|r| !scanned_roots.contains(*r) && !r.is_dir())
+            .cloned()
+            .collect();
+        for root in stale {
+            if let Some(old) = self.root_files.remove(&root) {
+                for p in old {
+                    self.files.remove(&p);
+                }
+            }
+        }
+
+        let mut all_refs: Vec<&CachedDb> = Vec::with_capacity(cached_paths.len() + ephemeral.len());
+        for p in &cached_paths {
+            if let Some(c) = self.files.get(p) {
+                all_refs.push(c);
+            }
+        }
+        for c in &ephemeral {
+            all_refs.push(c);
+        }
+        out.buckets = bucketize_cached(&all_refs);
+        (out, stats)
+    }
+
+    pub fn cached_file_count(&self) -> usize {
+        self.files.len()
+    }
+}
+
+/// 扫这些目录里的全部 `.db`。
+pub fn scan(dirs: &[PathBuf]) -> AntigravityUsageScan {
+    let mut cache = global_antigravity_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    cache.scan(dirs).0
+}
+
+/// 无缓存直读，供单测核对「有缓存与无缓存结果一致」。
+pub fn scan_uncached(dirs: &[PathBuf]) -> AntigravityUsageScan {
+    let mut cache = AntigravityUsageCache::new();
+    cache.scan(dirs).0
 }
 
 #[cfg(test)]
@@ -469,5 +691,179 @@ mod tests {
         assert_eq!(b.cache_read, 700);
         assert_eq!(b.messages, 2);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn make_db(path: &Path, wal: bool, rows: &[(i64, Vec<u8>)]) -> Connection {
+        let conn = Connection::open(path).unwrap();
+        if wal {
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+             CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER);",
+        )
+        .unwrap();
+        for (idx, blob) in rows {
+            conn.execute("INSERT INTO gen_metadata VALUES (?1, ?2, 0)", (idx, blob))
+                .unwrap();
+        }
+        conn
+    }
+
+    /// WAL 模式下新写入落在 `-wal` 里、主 `.db` 未变；缓存纳入 `-wal` 指纹后既能零重读静止库，又能感知 WAL 写入。
+    #[test]
+    fn cached_antigravity_scan_tracks_wal_writes_adds_and_deletes() {
+        let root = std::env::temp_dir().join(format!("qb-ag-cache-{}", crate::config_io::id()));
+        let conv = root.join("conversations");
+        std::fs::create_dir_all(&conv).unwrap();
+        let db1 = conv.join("c1.db");
+        let conn = make_db(
+            &db1,
+            true,
+            &[(
+                1,
+                generation("gemini-3.7-flash", 100, 50, 10, 0, Some(1_786_800_000)),
+            )],
+        );
+
+        let dirs = vec![conv.clone()];
+        let mut cache = AntigravityUsageCache::new();
+
+        // 1. 冷扫
+        let (cold, s1) = cache.scan(&dirs);
+        assert_eq!(cold, scan_uncached(&dirs));
+        assert_eq!(s1.files_full_read, 1);
+
+        // 2. 热扫：零 SQLite 打开
+        let (warm, s2) = cache.scan(&dirs);
+        assert_eq!(warm, cold);
+        assert_eq!(s2.files_full_read, 0);
+        assert_eq!(s2.bytes_read, 0);
+        assert_eq!(s2.files_cache_hit, 1);
+
+        // 3. 在 WAL 打开连接下写入新记录（不 checkpoint，主 .db 不动、只变 -wal）
+        conn.execute(
+            "INSERT INTO gen_metadata VALUES (2, ?1, 0)",
+            [generation(
+                "gemini-3.7-flash",
+                100,
+                75,
+                20,
+                300,
+                Some(1_786_800_100),
+            )],
+        )
+        .unwrap();
+        let (after_wal, s3) = cache.scan(&dirs);
+        assert_eq!(after_wal, scan_uncached(&dirs));
+        assert_eq!(s3.files_full_read, 1);
+        assert_eq!(after_wal.buckets[0].messages, 2);
+        assert_eq!(after_wal.buckets[0].output, 30);
+
+        // 4. 新增第二个库
+        let db2 = conv.join("c2.db");
+        let conn2 = make_db(
+            &db2,
+            false,
+            &[(
+                1,
+                generation("gemini-3.8-flash", 200, 10, 5, 0, Some(1_786_800_200)),
+            )],
+        );
+        drop(conn2);
+        let (after_add, s4) = cache.scan(&dirs);
+        assert_eq!(after_add, scan_uncached(&dirs));
+        assert_eq!(s4.files_full_read, 1);
+        assert_eq!(s4.files_cache_hit, 1);
+        assert_eq!(cache.cached_file_count(), 2);
+
+        // 5. 关闭并删除 c1.db：移出缓存
+        drop(conn);
+        std::fs::remove_file(&db1).unwrap();
+        let _ = std::fs::remove_file(sidecar_path(&db1, "-wal"));
+        let _ = std::fs::remove_file(sidecar_path(&db1, "-shm"));
+        let (after_del, s5) = cache.scan(&dirs);
+        assert_eq!(after_del, scan_uncached(&dirs));
+        assert_eq!(s5.files_full_read, 0);
+        assert_eq!(s5.files_cache_hit, 1);
+        assert_eq!(cache.cached_file_count(), 1);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn concurrent_antigravity_scans_read_dbs_only_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Condvar, Mutex};
+
+        let root = std::env::temp_dir().join(format!("qb-ag-conc-{}", crate::config_io::id()));
+        let conv = root.join("conversations");
+        std::fs::create_dir_all(&conv).unwrap();
+        let conn = make_db(
+            &conv.join("c1.db"),
+            false,
+            &[(
+                1,
+                generation("gemini-3.7-flash", 100, 50, 10, 0, Some(1_786_800_000)),
+            )],
+        );
+        drop(conn);
+
+        let dirs = Arc::new(vec![conv]);
+        let cache = Arc::new(Mutex::new(AntigravityUsageCache::new()));
+        let opens = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new((Mutex::new(0_u8), Condvar::new()));
+
+        let (c1, d1, o1, g1) = (
+            Arc::clone(&cache),
+            Arc::clone(&dirs),
+            Arc::clone(&opens),
+            Arc::clone(&gate),
+        );
+        let t1 = std::thread::spawn(move || {
+            let mut guard = c1.lock().unwrap();
+            let hook = move |_: &Path| {
+                o1.fetch_add(1, Ordering::SeqCst);
+                let (lock, cv) = &*g1;
+                let mut stage = lock.lock().unwrap();
+                *stage = 1;
+                cv.notify_all();
+                let _ = cv.wait_timeout_while(stage, std::time::Duration::from_secs(2), |s| *s < 2);
+            };
+            guard.scan_hooked(&d1, Some(&hook))
+        });
+
+        let (c2, d2, o2, g2) = (
+            Arc::clone(&cache),
+            Arc::clone(&dirs),
+            Arc::clone(&opens),
+            Arc::clone(&gate),
+        );
+        let t2 = std::thread::spawn(move || {
+            {
+                let (lock, cv) = &*g2;
+                let mut stage = lock.lock().unwrap();
+                while *stage < 1 {
+                    stage = cv.wait(stage).unwrap();
+                }
+                *stage = 2;
+                cv.notify_all();
+            }
+            let mut guard = c2.lock().unwrap();
+            let hook = move |_: &Path| {
+                o2.fetch_add(1, Ordering::SeqCst);
+            };
+            guard.scan_hooked(&d2, Some(&hook))
+        });
+
+        let (r1, s1) = t1.join().unwrap();
+        let (r2, s2) = t2.join().unwrap();
+        assert_eq!(r1, r2);
+        assert_eq!(opens.load(Ordering::SeqCst), 1);
+        assert_eq!(s1.files_full_read, 1);
+        assert_eq!(s2.files_full_read, 0);
+        assert_eq!(s2.files_cache_hit, 1);
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }

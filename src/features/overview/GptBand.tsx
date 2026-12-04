@@ -44,6 +44,7 @@ import CredentialBadge, { useCredentials } from "./CredentialBadge";
 import { credentialApi } from "../../lib/credentials";
 import QuotaRefreshAll from "./QuotaRefreshAll";
 import { gptExtras, usableResets } from "../../lib/gptExtras";
+import { useVisiblePoll } from "../../lib/useVisiblePoll";
 import Tile from "./Tile";
 import { Button, Card, ConfirmDialog, Modal, Pill, useToast } from "../../ui";
 
@@ -1075,40 +1076,14 @@ function CodexUsageCard({
   onReloadQuota: () => void;
 }) {
   const [days, setDays] = useState(1);
-  const [revision, setRevision] = useState(0);
-  const [data, setData] = useState<CodexUsage | null>(null);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    let pending = false;
-    setData(null);
-    setError("");
-    if (!slot) return;
-    const load = async () => {
-      if (pending) return;
-      pending = true;
-      setBusy(true);
-      try {
-        const next = await codexApi.usage(slot.id, days);
-        if (!cancelled) {
-          setData(next);
-          setError("");
-        }
-      } catch (e) {
-        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
-      } finally {
-        pending = false;
-        if (!cancelled) setBusy(false);
-      }
-    };
-    void load();
-    const timer = window.setInterval(() => void load(), 60_000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [slot?.id, days, revision]);
+  // ⛔ 这个定时器是这张卡的正确性的一部分：一个叫「今天」的数字不会自己往前走。
+  // `useVisiblePoll` 保证上一轮未回来不重叠、页面隐藏时停表、回到前台立刻读一次。
+  const { data, error, busy, refresh } = useVisiblePoll<CodexUsage>({
+    enabled: Boolean(slot?.id),
+    intervalMs: 60_000,
+    key: `${slot?.id ?? ""}:${days}`,
+    fetcher: () => codexApi.usage(slot!.id, days),
+  });
 
   const found = quota?.local?.found ?? null;
   // 本机快照里已经过了重置时刻的那一格是重置前的数，不许拿来当「剩余额度」（2026-09-25）。
@@ -1184,7 +1159,7 @@ function CodexUsageCard({
           icon={<RefreshCw size={12} />}
           loading={busy}
           onClick={() => {
-            setRevision((n) => n + 1);
+            void refresh();
             onReloadQuota();
           }}
         />

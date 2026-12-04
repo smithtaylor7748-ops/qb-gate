@@ -29,14 +29,7 @@
  * 3. **认不出价的模型不进美元，单独列出来** —— 美元旁边看得到有多少没算进去。
  * 4. **覆盖率必须写出来。** 读了几个文件、几个没读成、归不到槽位的有多少、价是抓回来的还是快照。
  */
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ArrowLeft, Gauge as GaugeIcon, RefreshCw } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
 
@@ -50,6 +43,7 @@ import { setSession, useResource } from "../lib/store";
 import { daysFrom, lastDays, shortDay, today as todayYmd } from "../lib/dates";
 import { slotName } from "../lib/slotName";
 import { NUM, pct, short, usd, usdTick } from "../lib/usageFormat";
+import { useVisiblePoll } from "../lib/useVisiblePoll";
 import type { AccountSpend } from "../lib/generated/AccountSpend";
 import type { AntigravityUsage } from "../lib/generated/AntigravityUsage";
 import type { CodexRateLimitScan } from "../lib/generated/CodexRateLimitScan";
@@ -230,9 +224,6 @@ export default function Usage() {
   }, [side]);
   const [days, setDays] = useState(7);
   const [metric, setMetric] = useState<"usd" | "tokens">("usd");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState("");
-  const [data, setData] = useState<Loaded | null>(null);
   const [page, setPage] = useState(0);
 
   const accounts = useResource("accounts", R.accounts);
@@ -249,62 +240,45 @@ export default function Usage() {
   const claudeLabel = activeClaude?.label ?? "";
   const gptId = activeGpt?.id ?? "";
 
-  /**
-   * 每一次读的序号：只认最后发出去的那一次（2026-09-25）。
-   *
-   * 原来没有：先点「30 天」再马上点「7 天」，30 天那一遍扫得慢、后回来，把 7 天的结果盖掉 ——
-   * 标签写着「7 天」，数是 30 天的，要等下一分钟自动重读才对；切边时也一样，慢的那边回来把页面清空。
-   * `busy` 也被先回来的那一次提前清掉。
-   */
-  const loadSeq = useRef(0);
-  const load = useCallback(async () => {
-    const seq = ++loadSeq.current;
-    const latest = () => seq === loadSeq.current;
-    setBusy(true);
-    setErr("");
-    try {
+  const canPoll =
+    side === "antigravity" ||
+    (side === "claude" ? Boolean(claudeLabel) : Boolean(gptId));
+  const pollKey = `${side}:${days}:${side === "claude" ? claudeLabel : side === "gpt" ? gptId : ""}`;
+
+  // ⛔ 这个定时器是这页正确性的一部分：「今天」的数字要能自己往前走。
+  // `useVisiblePoll` 同时保证：
+  //   1. 切边 / 切时间档时开启新一轮、旧响应不盖新状态（2026-09-25 序号语义）；
+  //   2. 同一轮未回来不重叠发第二轮；页面隐藏时停表、回到前台立刻读一次。
+  const {
+    data,
+    error: err,
+    busy,
+    refresh,
+  } = useVisiblePoll<Loaded>({
+    enabled: canPoll,
+    intervalMs: REFRESH_MS,
+    key: pollKey,
+    clearOnKeyChange: false,
+    fetcher: async (): Promise<Loaded> => {
       if (side === "claude") {
-        if (!claudeLabel) {
-          if (latest()) setData(null);
-          return;
-        }
         const o = await api.accountsUsageOverview(claudeLabel, days);
-        if (latest())
-          setData({ side, summary: o.summary, byAccount: o.by_account });
-      } else if (side === "gpt") {
-        if (!gptId) {
-          if (latest()) setData(null);
-          return;
-        }
+        return { side, summary: o.summary, byAccount: o.by_account };
+      }
+      if (side === "gpt") {
         const [codex, limits] = await Promise.all([
           codexApi.usageSummary(gptId, days),
           codexApi.rateLimits(gptId),
         ]);
-        if (latest()) setData({ side, summary: codex.summary, codex, limits });
-      } else {
-        const ag = await antigravityApi.usage(days);
-        if (latest()) setData({ side, summary: ag.summary, ag });
+        return { side, summary: codex.summary, codex, limits };
       }
-    } catch (e) {
-      if (latest()) setErr(e instanceof Error ? e.message : String(e));
-    } finally {
-      if (latest()) setBusy(false);
-    }
-  }, [side, days, claudeLabel, gptId]);
+      const ag = await antigravityApi.usage(days);
+      return { side, summary: ag.summary, ag };
+    },
+  });
 
-  // 换了一边就把上一边的数清掉 —— 同一块屏幕不许短暂显示「另一边的数」。
-  useEffect(() => {
-    setData(null);
-    setPage(0);
-  }, [side]);
   useEffect(() => {
     setPage(0);
-  }, [days]);
-  useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => void load(), REFRESH_MS);
-    return () => window.clearInterval(timer);
-  }, [load]);
+  }, [side, days]);
 
   const sideName = SIDES.find((s) => s.id === side)?.label ?? side;
   const unit = side === "gpt" ? "请求" : "回复";
@@ -441,7 +415,7 @@ export default function Usage() {
           loading={busy}
           aria-label="重新统计"
           title="立刻重读一遍。这一页每分钟也会自己重读。"
-          onClick={() => void load()}
+          onClick={() => void refresh()}
         />
         <span className="notice">
           下面全部按「{rangeName}」统计 · 每分钟自己重读

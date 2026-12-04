@@ -772,9 +772,9 @@ pub fn for_slot(slot_dir: &std::path::Path, days: i64, prices: &pricing::Catalog
 /// 读一个槽位（外加默认目录里归得上它的那部分）并按 `days` 出小结。账户卡用，不带明细。
 ///
 /// `account_uuid` 是这个槽位的 `oauthAccount.accountUuid`；默认目录里的转写
-/// 靠它对上归属索引 —— 三级判定见 `tokens.rs` 文件头。索引每次现建：
-/// 桌面端资料目录里几十个 15 KB 的小 JSON，跟扫几十 MB 转写比可以忽略，
-/// 而且省掉一份要自己维护失效的缓存。
+/// 靠它对上归属索引 —— 三级判定见 `tokens.rs` 文件头。`OwnerIndex::scan` 与转写扫描
+/// 均走进程内按「路径 + 长度 + 修改时间」的增量缓存（详见 `tokens.rs` 文件头）：
+/// 未变化的文件不重新读取，机械硬盘上的旧桌面资料目录也不再每分钟全量重读。
 pub fn for_slot_with_default_dir(
     slot_dir: &std::path::Path,
     account_uuid: Option<&str>,

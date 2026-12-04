@@ -23,7 +23,7 @@
  * 不摊给任何账户。切过账户的那天，量会分在两个账户上 —— 用量明细页有「按账户」表。
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { Gauge, RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
 
@@ -32,6 +32,7 @@ import { R } from "../../lib/resources";
 import { useResource } from "../../lib/store";
 import { slotName } from "../../lib/slotName";
 import { today as todayYmd } from "../../lib/dates";
+import { useVisiblePoll } from "../../lib/useVisiblePoll";
 import { Button, Card } from "../../ui";
 
 /** 时间档。跟使用者要的一样：今天 / 7 天 / 30 天。「全部」在用量明细页上。 */
@@ -48,8 +49,9 @@ const RANGES = [
  * 于是「今天用了多少」从开面板那一刻起就**冻住**，跑一下午 Claude 也不动。
  * 一个叫「今天」的数字不会自己往前走，是这张卡最容易让人误信的地方。
  *
- * 60 秒：这一轮要扫本机的会话转写（实测两个目录合计约 90 MB，Rust 侧
- * 一遍在百毫秒量级），比账户列表那条 30 秒的贵得多，所以放慢一倍。
+ * 60 秒：后端已按「路径 + 长度 + 修改时间」做内存增量缓存（未变文件零读取，追加文件只读尾部），
+ * 但冷启动首次扫描在数 GB 转写下仍需数秒；配合 `useVisiblePoll` 做到上一轮未回来不重叠、
+ * 页面隐藏（最小化 / 缩到托盘）时停表、回到前台立刻读一次。
  */
 const REFRESH_MS = 60_000;
 
@@ -119,45 +121,19 @@ export default function AccountUsageCard() {
   const shown = slotName(activeSlot?.email, label);
 
   const [days, setDays] = useState<number>(1);
-  const [data, setData] = useState<TokenSummary | null>(null);
-  const [err, setErr] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  const load = useCallback(
-    async (signal?: { cancelled: boolean }) => {
-      if (!label) return;
-      setBusy(true);
-      setErr("");
-      try {
-        const r = await api.accountsTokenSummary(label, days);
-        if (!signal?.cancelled) {
-          setData(r);
-        }
-      } catch (e) {
-        if (!signal?.cancelled)
-          setErr(e instanceof Error ? e.message : String(e));
-      } finally {
-        if (!signal?.cancelled) setBusy(false);
-      }
-    },
-    [label, days],
-  );
-
-  useEffect(() => {
-    if (!label) {
-      setData(null);
-      return;
-    }
-    setData(null);
-    const signal = { cancelled: false };
-    void load(signal);
-    // ⛔ 这个定时器是这张卡的正确性的一部分，不是装饰 —— 见 `REFRESH_MS`。
-    const timer = window.setInterval(() => void load(signal), REFRESH_MS);
-    return () => {
-      signal.cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [label, load]);
+  // ⛔ 这个定时器是这张卡的正确性的一部分，不是装饰 —— 见 `REFRESH_MS`。
+  // `useVisiblePoll` 保证上一轮未回来不重叠、页面隐藏时停表、回到前台立刻读一次。
+  const {
+    data,
+    error: err,
+    busy,
+    refresh,
+  } = useVisiblePoll<TokenSummary>({
+    enabled: Boolean(label),
+    intervalMs: REFRESH_MS,
+    key: `${label}:${days}`,
+    fetcher: () => api.accountsTokenSummary(label, days),
+  });
 
   if (!label)
     return (
@@ -194,7 +170,7 @@ export default function AccountUsageCard() {
             loading={busy}
             aria-label="立刻重算用量"
             title="立刻重算。后台每分钟也会自己读一次。"
-            onClick={() => void load()}
+            onClick={() => void refresh()}
           />
         </span>
       </div>
