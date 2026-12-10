@@ -10,6 +10,10 @@ struct Step {
     had_original: bool,
     original_target: Option<PathBuf>,
     preserve_backup: bool,
+    /// 只把 `link` 上的东西挪到 `backup`，不在原位置建新联结点（`target` 不用）。
+    /// MSIX 版桌面端拆 `%APPDATA%\Claude` 上的旧布局用（`mod.rs` 文件头）。
+    #[serde(default)]
+    remove_only: bool,
 }
 #[derive(Serialize, Deserialize)]
 struct PointerFile {
@@ -74,7 +78,57 @@ fn step(link: PathBuf, target: PathBuf, adopt: Option<PathBuf>) -> Result<Option
         had_original: meta.is_some(),
         original_target,
         preserve_backup,
+        remove_only: false,
     }))
+}
+/// 把 `link` 上的东西挪开、原位置留空。联结点挪到一个备份名、结清时删掉（只是壳）；
+/// 真目录挪到 `adopt`（存成某个槽位的资料），一个字节不删。那里本来就空着就是 `None`。
+fn step_remove(link: PathBuf, adopt: Option<PathBuf>) -> Result<Option<Step>> {
+    let Some(meta) = metadata(&link)? else {
+        return Ok(None);
+    };
+    let reparse = is_reparse_point(&meta);
+    if !reparse && !meta.is_dir() {
+        return Err(GateError::Other(format!(
+            "{} 是普通文件，未删除或覆盖",
+            link.display()
+        )));
+    }
+    let backup = adopt.unwrap_or_else(|| {
+        link.with_file_name(format!(
+            "{}-backup-{}",
+            link.file_name().unwrap_or_default().to_string_lossy(),
+            config_io::id()
+        ))
+    });
+    if metadata(&backup)?.is_some() {
+        return Err(GateError::Other("账户备份位置已存在".into()));
+    }
+    let original_target = if reparse {
+        Some(std::fs::read_link(&link)?)
+    } else {
+        None
+    };
+    Ok(Some(Step {
+        link,
+        target: PathBuf::new(),
+        backup,
+        had_original: true,
+        original_target,
+        preserve_backup: !reparse,
+        remove_only: true,
+    }))
+}
+/// 桌面端那一侧的步骤：先挪开 `%APPDATA%\Claude` 上的旧布局（MSIX 版），再换「当前」联结点。
+fn desktop_steps(d: DesktopPlan) -> Result<Vec<Step>> {
+    let mut v = Vec::new();
+    if let Some((old, to)) = d.legacy {
+        v.extend(step_remove(old, to)?);
+    }
+    if !d.keep_link {
+        v.extend(step(d.link, d.target, d.adopt_to)?);
+    }
+    Ok(v)
 }
 fn save(path: &Path, journal: &Journal) -> Result<()> {
     config_io::replace(path, Some(&serde_json::to_vec_pretty(journal)?))
@@ -99,6 +153,22 @@ fn rollback(path: &Path, journal: &mut Journal) -> Result<()> {
         config_io::replace(&p.path, p.before.as_deref())?;
     }
     for s in journal.steps.iter().rev() {
+        if s.remove_only {
+            if metadata(&s.backup)?.is_some() {
+                if metadata(&s.link)?.is_some() {
+                    return Err(GateError::Other(format!(
+                        "{} 在切换期间又出现了，未覆盖",
+                        s.link.display()
+                    )));
+                }
+                std::fs::rename(&s.backup, &s.link)?;
+            } else if metadata(&s.link)?.is_none() {
+                return Err(GateError::Other(
+                    "原位置和备份均无法确认，保留恢复记录".into(),
+                ));
+            }
+            continue;
+        }
         if metadata(&s.backup)?.is_some() {
             if metadata(&s.link)?.is_some() {
                 if !matches(&s.link, &s.target) {
@@ -134,6 +204,14 @@ fn apply(path: &Path, journal: &mut Journal, after: impl Fn(usize) -> Result<()>
     save(path, journal)?;
     let result = (|| -> Result<()> {
         for (index, s) in journal.steps.iter().enumerate() {
+            if s.remove_only {
+                std::fs::rename(&s.link, &s.backup)?;
+                if metadata(&s.link)?.is_some() {
+                    return Err(GateError::Other("旧位置挪开后核验失败".into()));
+                }
+                after(index)?;
+                continue;
+            }
             if s.had_original {
                 std::fs::rename(&s.link, &s.backup)?;
             }
@@ -199,7 +277,12 @@ pub(super) fn switch(r: &AccountRoots, label: &str, mode: DesktopMode) -> Result
         out.switched.push(format!("酒馆桥接 → {label}"));
     }
     if let Some(d) = plan_desktop(r, label, mode, active_label(r).as_deref()) {
-        if let Some(to) = &d.adopt_to {
+        for to in d
+            .legacy
+            .iter()
+            .filter_map(|(_, to)| to.as_ref())
+            .chain(&d.adopt_to)
+        {
             out.notes
                 .push(format!("桌面端原来的资料目录已存为 {}", to.display()));
         }
@@ -209,10 +292,12 @@ pub(super) fn switch(r: &AccountRoots, label: &str, mode: DesktopMode) -> Result
                 d.target.display()
             ));
         }
-        if let Some(s) = step(d.link, d.target, d.adopt_to)? {
-            journal.steps.push(s);
-        }
+        journal.steps.extend(desktop_steps(d)?);
         out.switched.push(format!("桌面端 → {label}"));
+    } else if let Some(d) = plan_migration(r) {
+        // 这次不换桌面端账户，但 MSIX 版的旧布局照样挪进包里（指向不变），不然桌面端存不下东西。
+        out.notes.push(migration_note(&d));
+        journal.steps.extend(desktop_steps(d)?);
     }
     let path = r
         .panel
@@ -220,6 +305,38 @@ pub(super) fn switch(r: &AccountRoots, label: &str, mode: DesktopMode) -> Result
         .join(format!("{}.json", config_io::id()));
     apply(&path, &mut journal, |_| Ok(()))?;
     Ok(out)
+}
+fn migration_note(d: &DesktopPlan) -> String {
+    if d.keep_link {
+        "桌面端是 MSIX 版：拆掉了 %APPDATA%\\Claude 上的旧联结点（它会让桌面端存不下会话与设置），包里已有的那份不动".into()
+    } else {
+        format!(
+            "桌面端是 MSIX 版：资料联结点从 %APPDATA%\\Claude 挪进包目录 {}，仍指向 {}（原位置的联结点会让桌面端存不下会话与设置）",
+            d.link.display(),
+            d.target.display()
+        )
+    }
+}
+/// MSIX 版：只把旧布局挪进包里、指向不变（`mod.rs` 的 `repair_desktop_link`）。
+pub(super) fn repair(r: &AccountRoots) -> Result<Option<String>> {
+    let Some(d) = plan_migration(r) else {
+        return Ok(None);
+    };
+    let note = migration_note(&d);
+    let mut journal = Journal {
+        status: "prepared".into(),
+        steps: desktop_steps(d)?,
+        pointer: None,
+    };
+    if journal.steps.is_empty() {
+        return Ok(None);
+    }
+    let path = r
+        .panel
+        .join("operations/accounts")
+        .join(format!("{}.json", config_io::id()));
+    apply(&path, &mut journal, |_| Ok(()))?;
+    Ok(Some(note))
 }
 /// 扫一遍账户切换的恢复记录。**单条失败只登记，不中断** —— 理由同
 /// `config_io::recover`：一张结不清的条子不该让整个面板开不起来。
@@ -328,6 +445,35 @@ mod tests {
         assert!(matches(&b, &old));
         std::fs::remove_dir(&a).unwrap();
         std::fs::remove_dir(&b).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    /// MSIX 版挪旧布局：第二步（包里建联结点）失败时，`%APPDATA%\Claude` 上的旧联结点原样回来。
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_move_into_the_package_puts_the_old_link_back() {
+        let root = std::env::temp_dir().join(config_io::id());
+        let slot = root.join("Claude-NEW1");
+        std::fs::create_dir_all(&slot).unwrap();
+        let legacy = root.join("Claude");
+        make_junction(&legacy, &slot).unwrap();
+        let inside = root.join(r"pkg\LocalCache\Roaming\Claude");
+        let mut j = Journal {
+            status: "prepared".into(),
+            steps: vec![
+                step_remove(legacy.clone(), None).unwrap().unwrap(),
+                step(inside.clone(), slot.clone(), None).unwrap().unwrap(),
+            ],
+            pointer: None,
+        };
+        assert!(apply(&root.join("journal.json"), &mut j, |n| if n == 1 {
+            Err(GateError::Other("injected".into()))
+        } else {
+            Ok(())
+        })
+        .is_err());
+        assert!(matches(&legacy, &slot), "旧联结点要原样回来");
+        assert!(metadata(&inside).unwrap().is_none());
+        std::fs::remove_dir(&legacy).unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

@@ -2,6 +2,27 @@
 
 # 实现笔记
 
+## 2026-12-10（0.25.20）：MSIX 版的 `%APPDATA%` 虚拟化 —— 账户联结点挪进包里
+
+**起因**：0.25.19 让面板起得来 MSIX 版之后，本机桌面端从换成 MSIX 那一刻起**一条会话都存不下**：`main.log` 里 `Failed to save session …: EEXIST: file already exists, open '…\local_….json.tmp'`，一天 502 条，同一处还有 `scheduled-tasks.json.tmp`、插件列表、`ready-for-second-start`。新对话不进列表，界面提示「Couldn't save this session」。那个 `.tmp` 实际并不存在。
+
+**实测（2026-12-10，本机 MSIX 版 18.57950.2.0）**：桌面端起的子进程（包括跑在它 Code 页里的 Claude Code）都在它的文件系统虚拟化里；用 WMI 的 `Win32_Process.Create` 起的进程在外面，两边对照：
+
+| 位置 | 容器外新建文件 | 容器里新建文件（`open(…,'wx')` / `CreateNew`） |
+|---|---|---|
+| 真实 `%APPDATA%` 下外面建的联结点（指 C 盘 / 指 K 盘 / 两跳） | ✅ | ❌ `EEXIST`，覆盖写 ✅ |
+| 真实 `%APPDATA%` 下的真目录（含其中新建的子文件夹） | ✅ | ✅，原地落在真实路径 |
+| 包的 `LocalCache\Roaming` 里的联结点（外面建、里面建都一样） | ✅ | ✅ |
+| 同名的两处都有 | — | 普通写入走包里那个，新建文件 ❌ |
+| 真实 `%APPDATA%` 下不存在、容器里新建的顶层文件夹 | — | 落进 `LocalCache\Roaming`（官方自己的 `Claude-NativeHost` 就在那），外面看不到 |
+
+本机的 `%APPDATA%\Claude` 是面板切桌面端账户建的联结点（→ `Claude-NEW1` → 使用者自己迁到 K 盘的那份），正好落在第一行。包的清单只把 `%LOCALAPPDATA%` 下几个目录排除在写入虚拟化之外，`%APPDATA%\Claude` 不在其中。
+
+**改法**：MSIX 版时「当前」联结点建在 `LocalCache\Roaming\Claude`（`AccountRoots::desktop_link`），`%APPDATA%\Claude` 上的东西先挪开（`transaction` 新加的 `remove_only` 步骤：联结点挪到备份名、结清时删壳；真目录照旧存成上一个槽位的资料）。不换账户时也挪（`plan_migration`，指向不变）：面板启动时、起桌面端之前、切账户（`Keep` 也算）时各一次，**桌面端开着就不挪**。读的一侧（`desktop_links` / `desktop_profile_dirs` / `history_files` / `desktop_state`）两处都看，包里的在前。没选「拆掉联结点、把资料整份搬回 `%APPDATA%\Claude`」：使用者的槽位可能在别的盘（本机在 K 盘），整份搬既慢又占 C 盘。
+
+- 包家族名从系统登记里读（`claude_msix::find`，结果在进程里留五分钟；用量统计每分钟都要问，不能每次起 PowerShell）。
+- 中转启动给桌面端的 `CLAUDE_USER_DATA_DIR` 是面板事先建好的真目录（`%LOCALAPPDATA%\ClaudeIpGate\…`），属于第二行，不受影响。
+
 ## 2026-12-10（0.25.19）：Claude 桌面端换成 MSIX —— 自动找包、经别名起、看门狗「开着就核」
 
 **起因**：官方桌面端 2026-12-10 自己更新时把 Squirrel 装法整份换成了 MSIX（本机 `Claude_18.57950.2.0_x64__pzs8sxrjxfjjc`），`%LOCALAPPDATA%\AnthropicClaude` 连同存根删光。面板的「启动 Claude 桌面端」只认存根，当场报「找不到 Claude 桌面端的启动存根」；原代码对 MSIX 的态度是「面板不替它起，请从开始菜单打开」。这不是本机的特例：跟着官方更新走的每一台机器都会这样。

@@ -6,7 +6,22 @@
 //! |---|---|---|
 //! | Claude Code（面板启动的） | `%LOCALAPPDATA%\ClaudeIpGate\claude-profile` | `%LOCALAPPDATA%\ClaudeIpGate\claude-profile-<标签>` |
 //! | 酒馆桥接（装了才有） | `%LOCALAPPDATA%\ClaudeTavernBridge\claude-profile` | 同上，**同一个目录** |
-//! | 桌面端（可选） | `%APPDATA%\Claude` | `%APPDATA%\Claude-<标签>` |
+//! | 桌面端（可选） | `%APPDATA%\Claude`；MSIX 版在包的私有 Roaming 里（见下） | `%APPDATA%\Claude-<标签>` |
+//!
+//! # 2026-12-10：MSIX 版桌面端的联结点不能建在 `%APPDATA%\Claude`
+//!
+//! 官方桌面端换成 MSIX 包之后，它对 `%APPDATA%` 的写入走文件系统虚拟化。真实 `%APPDATA%` 里
+//! **外面建的联结点**（就是面板切桌面端账户建的那个）经这层虚拟化只能读、只能覆盖写，「新建文件」一律报
+//! 「文件已存在」—— 桌面端存会话、存设置都是先建 `*.tmp` 再改名，于是一条都存不下，新会话不进列表。
+//! 同一个联结点建在**包的私有 Roaming**（`%LOCALAPPDATA%\Packages\<包家族名>\LocalCache\Roaming\Claude`）
+//! 里就一切正常（本机逐项实测，见 `claude_msix::container_roaming`）。所以 MSIX 版时：
+//!   * 「当前」联结点建在包里（[`AccountRoots::desktop_link`]）；
+//!   * 真实 `%APPDATA%\Claude` 上原来那个联结点拆掉（只拆壳，槽位资料一个字节都不动）——
+//!     它跟包里那个同时在的时候，「新建文件」照样失败；
+//!   * 读（用量、会话归属）两处都看。
+//!
+//! 挪位置不是换账户：[`repair_desktop_link`] 只把旧联结点挪进包里、指向不变，
+//! 面板启动时和起桌面端之前（桌面端没开着才做）各跑一次。
 //!
 //! # v0.8.0：面板启动的 Claude Code 原来根本不读槽位 ★
 //!
@@ -185,6 +200,12 @@ pub struct AccountRoots {
     pub bridge: Option<PathBuf>,
     /// `%APPDATA%`。桌面端的 `Claude` / `Claude-<标签>` 在这下面。
     pub appdata: Option<PathBuf>,
+    /// MSIX 版桌面端的包私有 Roaming（`%LOCALAPPDATA%\Packages\<包家族名>\LocalCache\Roaming`）；
+    /// 装的是 Squirrel 版或者没装桌面端就是 `None`。见文件头。
+    ///
+    /// 第一次用到时才查（`claude_msix::cached`，最多起一次 PowerShell）：只用 `panel` 的调用方
+    /// （比如启动时结清切换记录）不为它多等这一下。
+    desktop_container: std::sync::OnceLock<Option<PathBuf>>,
 }
 
 impl AccountRoots {
@@ -194,7 +215,19 @@ impl AccountRoots {
             panel: crate::paths::state_dir(),
             bridge: bridge.is_dir().then_some(bridge),
             appdata: dirs::config_dir(),
+            desktop_container: std::sync::OnceLock::new(),
         }
+    }
+
+    /// MSIX 版桌面端的包私有 Roaming。见字段说明。
+    fn container(&self) -> Option<&Path> {
+        self.desktop_container
+            .get_or_init(|| {
+                let local = dirs::data_local_dir()?;
+                let m = crate::install::claude_msix::cached()?;
+                crate::install::claude_msix::container_roaming(&local, &m.family)
+            })
+            .as_deref()
     }
 
     fn link(&self) -> PathBuf {
@@ -205,8 +238,36 @@ impl AccountRoots {
         self.panel.join(format!("{PREFIX}{label}"))
     }
 
-    fn desktop_link(&self) -> Option<PathBuf> {
+    /// 真实的 `%APPDATA%\Claude`。Squirrel 版的「当前」联结点就建在这；MSIX 版时这里的联结点是
+    /// 旧布局，会让桌面端什么都存不下（文件头），要挪进包里。
+    fn legacy_desktop_link(&self) -> Option<PathBuf> {
         self.appdata.as_ref().map(|a| a.join("Claude"))
+    }
+
+    /// 桌面端「当前」联结点**该在**哪：MSIX 版在包的私有 Roaming 里，否则 `%APPDATA%\Claude`。
+    fn desktop_link(&self) -> Option<PathBuf> {
+        match self.container() {
+            Some(c) => Some(c.join("Claude")),
+            None => self.legacy_desktop_link(),
+        }
+    }
+
+    /// 读的时候两处都看：包里的新位置在前，`%APPDATA%\Claude`（挪走之前 / Squirrel 版）在后。
+    fn desktop_links(&self) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = self
+            .container()
+            .map(|c| c.join("Claude"))
+            .into_iter()
+            .collect();
+        v.extend(self.legacy_desktop_link());
+        v
+    }
+
+    /// MSIX 版时真实 `%APPDATA%\Claude` 上还留着的东西（联结点或真目录）。Squirrel 版永远 `None`。
+    fn msix_legacy(&self) -> Option<PathBuf> {
+        self.container()?;
+        let old = self.legacy_desktop_link()?;
+        std::fs::symlink_metadata(&old).is_ok().then_some(old)
     }
 
     /// 某个槽位的桌面端资料目录。完全卸载桌面端时要连它一起清，
@@ -249,11 +310,18 @@ impl AccountRoots {
                 out.push(p);
             }
         };
-        push(appdata.join("Claude"));
-        if let Ok(rd) = std::fs::read_dir(appdata) {
-            for e in rd.flatten() {
-                if e.file_name().to_string_lossy().starts_with("Claude-") {
-                    push(e.path());
+        for link in self.desktop_links() {
+            push(link);
+        }
+        // 包的私有 Roaming 里也可能有：新机器上 MSIX 版第一次跑时整份资料就落在那里，
+        // 改名留底的 `Claude-backup-*` 也可能在那里。
+        let roots = std::iter::once(appdata.clone()).chain(self.container().map(Path::to_path_buf));
+        for root in roots {
+            if let Ok(rd) = std::fs::read_dir(&root) {
+                for e in rd.flatten() {
+                    if e.file_name().to_string_lossy().starts_with("Claude-") {
+                        push(e.path());
+                    }
                 }
             }
         }
@@ -270,7 +338,7 @@ impl AccountRoots {
     /// 对当前槽位这两条会指到同一个文件，合并样本时由 `usage::dedupe` 收掉。
     pub fn history_files(&self, label: &str) -> Vec<PathBuf> {
         const HISTORY: &str = "plan-usage-history.json";
-        self.desktop_link()
+        self.desktop_links()
             .into_iter()
             .chain(self.desktop_dir(label))
             .map(|d| d.join(HISTORY))
@@ -468,14 +536,9 @@ pub struct DesktopState {
 }
 
 pub fn desktop_state(r: &AccountRoots) -> DesktopState {
-    let Some(link) = r.desktop_link() else {
-        return DesktopState {
-            managed: false,
-            active: None,
-        };
-    };
-    match junction_target(&link) {
-        Some(t) => {
+    // MSIX 版先看包里那个，再看 `%APPDATA%\Claude`（还没挪过去的旧布局也算面板在管）。
+    for link in r.desktop_links() {
+        if let Some(t) = junction_target(&link) {
             let name = t
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
@@ -485,15 +548,15 @@ pub fn desktop_state(r: &AccountRoots) -> DesktopState {
                 .get(..7)
                 .filter(|p| p.eq_ignore_ascii_case("Claude-"))
                 .map(|_| name[7..].to_string());
-            DesktopState {
+            return DesktopState {
                 managed: true,
                 active,
-            }
+            };
         }
-        None => DesktopState {
-            managed: false,
-            active: None,
-        },
+    }
+    DesktopState {
+        managed: false,
+        active: None,
     }
 }
 
@@ -796,8 +859,13 @@ struct DesktopPlan {
     target: PathBuf,
     /// `Claude-<标签>` 还不存在，要新建空白的。
     create: bool,
-    /// `%APPDATA%\Claude` 现在是真目录：先改名成这个，才能换成联结点。
+    /// `link` 上现在是真目录：先改名成这个，才能换成联结点。
     adopt_to: Option<PathBuf>,
+    /// MSIX 版：真实 `%APPDATA%\Claude` 上的东西要先挪开（文件头）。
+    /// `(那个位置, 真目录时存成什么)`；联结点只拆壳，第二项是 `None`。
+    legacy: Option<(PathBuf, Option<PathBuf>)>,
+    /// 只挪开 `legacy`，`link` 不动（包里已经有桌面端一直在用的那份了）。
+    keep_link: bool,
 }
 
 fn plan_desktop(
@@ -816,31 +884,70 @@ fn plan_desktop(
     if !follow {
         return None;
     }
-    if junction_target(&link).is_some_and(|t| crate::install::inventory::same_path(&t, &target)) {
+    let legacy = r.msix_legacy();
+    if legacy.is_none()
+        && junction_target(&link).is_some_and(|t| crate::install::inventory::same_path(&t, &target))
+    {
         return None; // 已经指着它了
     }
     // 真目录 = 桌面端还没交给面板管过。它就是使用者一直在用的那份资料，
-    // 存成「切走之前那个槽位」的桌面端资料；那个名字被占了才退回备份名。
-    let adopt_to = match std::fs::symlink_metadata(&link) {
-        Ok(m) if !is_reparse_point(&m) && m.is_dir() => Some(
-            from.and_then(|f| r.desktop_dir(f))
+    // 存成「切走之前那个槽位」的桌面端资料；那个名字被占了（或者已经分给了另一份）才退回备份名。
+    let from_dir = from.and_then(|f| r.desktop_dir(f));
+    let adopt = |at: &Path, taken: Option<&Path>| -> Option<PathBuf> {
+        is_real_dir(at).then(|| {
+            from_dir
+                .clone()
                 .filter(|d| std::fs::symlink_metadata(d).is_err())
+                .filter(|d| !taken.is_some_and(|t| crate::install::inventory::same_path(t, d)))
                 .unwrap_or_else(|| {
-                    link.with_file_name(format!("Claude-backup-{}", crate::config_io::id()))
-                }),
-        ),
-        _ => None,
+                    at.with_file_name(format!("Claude-backup-{}", crate::config_io::id()))
+                })
+        })
     };
+    // MSIX 版：`%APPDATA%\Claude` 上的先挪（它是使用者原来用的那份），再看包里那个位置。
+    let legacy = legacy.map(|old| {
+        let to = adopt(&old, None);
+        (old, to)
+    });
+    let legacy_to = legacy.as_ref().and_then(|(_, to)| to.clone());
+    let adopt_to = adopt(&link, legacy_to.as_deref());
     // 真目录恰好就存成了目标（切的就是它原来那个槽位）时，不算「新建空白」。
     let create = !exists
-        && !adopt_to
-            .as_deref()
-            .is_some_and(|a| crate::install::inventory::same_path(a, &target));
+        && ![legacy_to.as_deref(), adopt_to.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|a| crate::install::inventory::same_path(a, &target));
     Some(DesktopPlan {
         link,
         target,
         create,
         adopt_to,
+        legacy,
+        keep_link: false,
+    })
+}
+
+fn is_real_dir(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| !is_reparse_point(&m) && m.is_dir())
+}
+
+/// MSIX 版：真实 `%APPDATA%\Claude` 上是面板以前建的联结点时，把它挪进包的私有 Roaming，**指向不变**。
+///
+/// 那里是真目录（没交给面板管过）就不动：MSIX 版在已有的真目录里原地读写，没有问题。
+/// 包里那个位置已经有东西时（桌面端一直在用的其实是它 —— 两处都有时读写走包里那个），
+/// 只拆旧的；旧联结点指向的目录没了也只拆旧的，不替它建一个空的出来。
+fn plan_migration(r: &AccountRoots) -> Option<DesktopPlan> {
+    let old = r.msix_legacy()?;
+    let pointed = junction_target(&old)?;
+    let link = r.desktop_link()?;
+    let keep_link = std::fs::symlink_metadata(&link).is_ok() || !pointed.is_dir();
+    Some(DesktopPlan {
+        link,
+        target: pointed,
+        create: false,
+        adopt_to: None,
+        legacy: Some((old, None)),
+        keep_link,
     })
 }
 
@@ -863,6 +970,21 @@ pub fn switch_in(r: &AccountRoots, label: &str, mode: DesktopMode) -> Result<Swi
 }
 /// 启动时结清没做完的账户切换。返回**结不清的那几条**（路径 + 原因），
 /// 由 `startup` 交给恢复页显示，不再直接把面板拦在门外。
+/// MSIX 版桌面端：把面板以前建在 `%APPDATA%\Claude` 上的联结点挪进包的私有 Roaming（文件头），
+/// **指向不变** —— 这不是换账户，用的还是原来那个槽位的资料。返回给人看的一句话，没什么可挪的就是 `None`。
+///
+/// # 前提：桌面端没开着
+///
+/// 调用方（面板启动时、起桌面端之前）先用 `killswitch::desktop_running` 确认过；开着就别调。
+/// 中途失败照切换的规矩整份还原（同一套恢复记录）。
+pub fn repair_desktop_link() -> Result<Option<String>> {
+    let out = transaction::repair(&AccountRoots::current())?;
+    if let Some(n) = &out {
+        crate::audit::write(n);
+    }
+    Ok(out)
+}
+
 pub fn recover_switches() -> Result<Vec<(PathBuf, String)>> {
     transaction::recover(&AccountRoots::current().panel)
 }
@@ -963,9 +1085,23 @@ mod tests {
                     panel,
                     bridge: with_bridge.then_some(bridge),
                     appdata: Some(appdata),
+                    desktop_container: std::sync::OnceLock::from(None),
                 },
                 base,
             }
+        }
+
+        /// 装的是 MSIX 版桌面端的假机器：包的私有 Roaming 在 `<base>\Packages\Claude_test\LocalCache\Roaming`。
+        fn new_msix(tag: &str) -> Self {
+            let mut m = Self::new(tag, false);
+            let c = m.base.join(r"Packages\Claude_test\LocalCache\Roaming");
+            std::fs::create_dir_all(&c).unwrap();
+            m.roots.desktop_container = std::sync::OnceLock::from(Some(c));
+            m
+        }
+
+        fn container(&self) -> PathBuf {
+            self.roots.container().unwrap().to_path_buf()
         }
 
         fn slot(&self, label: &str, cred: Option<&str>) -> PathBuf {
@@ -1223,6 +1359,115 @@ mod tests {
         assert_eq!(out.switched, vec!["Claude Code → main".to_string()]);
         let meta = std::fs::symlink_metadata(&real).unwrap();
         assert!(!is_reparse_point(&meta), "没有 Claude-main 时不许动桌面端");
+    }
+
+    /// 2026-12-10：MSIX 版桌面端经 `%APPDATA%\Claude` 上的联结点什么都存不下（文件头）。
+    /// 不跟着切（`Keep`）也要把旧联结点挪进包里、指向不变；跟着切时包里那个改指，旧的不再出现。
+    #[cfg(windows)]
+    #[test]
+    fn with_the_msix_desktop_the_link_lives_in_the_package_and_the_old_one_goes() {
+        let m = Machine::new_msix("msix-switch");
+        m.slot("main", None);
+        m.slot("NEW1", None);
+        let new1 = m.appdata().join("Claude-NEW1");
+        std::fs::create_dir_all(&new1).unwrap();
+        std::fs::write(new1.join("marker"), "NEW1 的桌面端资料").unwrap();
+        let legacy = m.appdata().join("Claude");
+        make_junction(&legacy, &new1).unwrap();
+        assert_eq!(desktop_state(&m.roots).active.as_deref(), Some("NEW1"));
+
+        let out = switch_in(&m.roots, "main", DesktopMode::Keep).unwrap();
+        assert!(
+            !out.switched.iter().any(|s| s.starts_with("桌面端")),
+            "Keep 不换桌面端账户：{:?}",
+            out.switched
+        );
+        assert!(
+            std::fs::symlink_metadata(&legacy).is_err(),
+            "旧联结点要拆掉"
+        );
+        let link = m.container().join("Claude");
+        assert!(points_at(&link, &new1), "包里那个指向不变");
+        assert_eq!(
+            std::fs::read_to_string(new1.join("marker")).unwrap(),
+            "NEW1 的桌面端资料",
+            "槽位资料一个字节都不动"
+        );
+        assert_eq!(desktop_state(&m.roots).active.as_deref(), Some("NEW1"));
+        assert!(m.roots.history_files("NEW1")[0].starts_with(&link));
+
+        switch_in(&m.roots, "main", DesktopMode::Follow).unwrap();
+        assert!(points_at(&link, &m.appdata().join("Claude-main")));
+        assert!(std::fs::symlink_metadata(&legacy).is_err());
+        assert_eq!(desktop_state(&m.roots).active.as_deref(), Some("main"));
+        switch_in(&m.roots, "NEW1", DesktopMode::Auto).unwrap();
+        assert!(link.join("marker").is_file());
+    }
+
+    /// MSIX 版、桌面端没交给面板管过（`%APPDATA%\Claude` 是真目录）：不跟着切时原地不动；
+    /// 第一次跟着切时那份资料存成切走之前那个槽位的，`%APPDATA%\Claude` 不再留东西。
+    #[cfg(windows)]
+    #[test]
+    fn with_the_msix_desktop_an_unmanaged_profile_is_adopted_not_left_behind() {
+        let m = Machine::new_msix("msix-adopt");
+        m.slot("main", None);
+        m.slot("work", None);
+        switch_in(&m.roots, "main", DesktopMode::Keep).unwrap();
+        let real = m.appdata().join("Claude");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("marker"), "main 的桌面端资料").unwrap();
+
+        switch_in(&m.roots, "main", DesktopMode::Keep).unwrap();
+        assert!(is_real_dir(&real), "真目录原地读写没问题，不跟着切时不动");
+        assert_eq!(transaction::repair(&m.roots).unwrap(), None);
+
+        let out = switch_in(&m.roots, "work", DesktopMode::Follow).unwrap();
+        assert!(
+            out.switched.iter().any(|s| s.starts_with("桌面端")),
+            "{:?}",
+            out.switched
+        );
+        assert_eq!(
+            std::fs::read_to_string(m.appdata().join("Claude-main").join("marker")).unwrap(),
+            "main 的桌面端资料"
+        );
+        assert!(std::fs::symlink_metadata(&real).is_err());
+        let link = m.container().join("Claude");
+        assert!(points_at(&link, &m.appdata().join("Claude-work")));
+        switch_in(&m.roots, "main", DesktopMode::Auto).unwrap();
+        assert!(link.join("marker").is_file());
+    }
+
+    /// 启动面板 / 起桌面端之前的修复：只挪一次，第二次没什么可挪。
+    #[cfg(windows)]
+    #[test]
+    fn repairing_moves_the_old_link_into_the_package_once() {
+        let m = Machine::new_msix("msix-repair");
+        let new1 = m.appdata().join("Claude-NEW1");
+        std::fs::create_dir_all(&new1).unwrap();
+        let legacy = m.appdata().join("Claude");
+        make_junction(&legacy, &new1).unwrap();
+        let note = transaction::repair(&m.roots).unwrap();
+        assert!(note.is_some_and(|n| n.contains("Claude-NEW1")));
+        assert!(std::fs::symlink_metadata(&legacy).is_err());
+        assert!(points_at(&m.container().join("Claude"), &new1));
+        assert_eq!(transaction::repair(&m.roots).unwrap(), None);
+    }
+
+    /// 包里已经有一份（两处都有时桌面端读写走包里那个）：只拆旧的，不动包里那份。
+    #[cfg(windows)]
+    #[test]
+    fn repairing_keeps_what_the_package_already_has() {
+        let m = Machine::new_msix("msix-repair-keep");
+        let new1 = m.appdata().join("Claude-NEW1");
+        std::fs::create_dir_all(&new1).unwrap();
+        make_junction(&m.appdata().join("Claude"), &new1).unwrap();
+        let inside = m.container().join("Claude");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::write(inside.join("marker"), "包里那份").unwrap();
+        transaction::repair(&m.roots).unwrap();
+        assert!(std::fs::symlink_metadata(m.appdata().join("Claude")).is_err());
+        assert!(is_real_dir(&inside) && inside.join("marker").is_file());
     }
 
     #[cfg(windows)]

@@ -40,6 +40,16 @@ pub fn initialize(app: &tauri::AppHandle) -> crate::readiness::Status {
         }
         crate::settings::load_checked()?;
         crate::install::versions::recover_installations()?;
+        // MSIX 版桌面端：面板以前建在 %APPDATA%\Claude 上的资料联结点会让它什么都存不下
+        // （`accounts` 文件头），挪进包里、指向不变。桌面端开着就不动，等起它之前再挪（`workspace::launch`）。
+        // 挪不成不拦启动：记一笔，界面照常。
+        if crate::killswitch::desktop_running().is_ok_and(|running| !running) {
+            if let Err(e) = crate::accounts::repair_desktop_link() {
+                crate::audit::write(&format!(
+                    "桌面端资料联结点没挪成（下次起桌面端之前再试）：{e}"
+                ));
+            }
+        }
         // 桌面端被搬走（原位置是联结点）之后又被卸载：留下的空联结点收掉。
         if let Some(local) = dirs::data_local_dir() {
             if let Some(note) = crate::install::relocate::sweep_dangling_desktop(&local) {

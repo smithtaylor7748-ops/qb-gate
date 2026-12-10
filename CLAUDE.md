@@ -1813,6 +1813,7 @@ Claude Code 和 Codex 留在本机的会话记录：列表（按来源筛、搜�
 - 进程路径按 `\WindowsApps\Claude_…\` 认、不认盘符：包可以部署在别的盘，经别名起的进程报 `D:\WindowsApps\…`，开始菜单起的报 `C:\Program Files\WindowsApps\…`。
 - **不许用 IFEO（`Image File Execution Options` 的 `Debugger`）去「锁」MSIX 版**：要管理员、按映像名连带 Claude Code、是杀软盯的持久化手法（见「杀软会把这个面板当木马」）。
 - 调试时同样别在真机上点「启动 桌面端」去「验一下」：Claude 已经开着时只会把旧窗口拉到前面；关掉它再起，跑在桌面端里的开发对话就没了。
+- **⛔ MSIX 版时 `%APPDATA%` 下不许有面板建的联结点**（0.25.20）：经外面建的联结点，桌面端新建文件一律 `EEXIST`，会话、设置都存不下。桌面端账户联结点建在包的 `LocalCache\Roaming\Claude`（`AccountRoots::desktop_link`），`%APPDATA%\Claude` 上的旧联结点由 `accounts::repair_desktop_link` 拆掉（桌面端开着时不动）。想给桌面端另指资料目录，要么在包里建联结点，要么给真目录。验证这类事要在容器外起进程对照：跑在桌面端里的 Claude Code 自己也在容器里，看到的是合并后的视图（`DESIGN-NOTES` 0.25.20）。
 
 ## ⛔ 看门狗查不到 IP 就立刻收，两档都没有宽限
 

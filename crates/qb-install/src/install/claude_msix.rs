@@ -43,6 +43,9 @@ pub struct MsixDesktop {
     pub exe: PathBuf,
     /// 应用执行别名；使用者关掉了就是 `None`。
     pub alias: Option<PathBuf>,
+    /// 包家族名（`Claude_<发布者哈希>`），从系统登记里读，不写死。包的私有数据在
+    /// `%LOCALAPPDATA%\Packages\<包家族名>` 下，见 [`container_roaming`]。读不到（不像一个目录名）就是空串。
+    pub family: String,
 }
 
 impl MsixDesktop {
@@ -127,6 +130,60 @@ pub fn find() -> Result<Option<MsixDesktop>> {
     Ok(None)
 }
 
+/// 包的私有 `Roaming`：`<local>\Packages\<包家族名>\LocalCache\Roaming`（2026-12-10 实测）。
+///
+/// MSIX 版桌面端（以及它起的子进程）对 `%APPDATA%` 的写入走一层文件系统虚拟化：
+/// * 真实 `%APPDATA%` 里**已经有**的真目录：原地读写，跟 Squirrel 版一样；
+/// * 它**新建的顶层**文件夹（比如新机器上第一次跑时的 `Claude`、它自己的 `Claude-NativeHost`）落在这里，
+///   外面的程序在 `%APPDATA%` 里看不到；
+/// * 真实 `%APPDATA%` 里**外面建的目录联结点**：读、覆盖写都正常，可「新建文件」（`CREATE_NEW`，
+///   Node 的 `open(…, 'wx')`）一律报「文件已存在」—— 桌面端存会话、存设置都是先建 `*.tmp` 再改名，
+///   于是一条都存不下（本机 `main.log` 一天 502 条 `EEXIST`，新会话不进列表）；
+/// * 放在**这里**的联结点（外面建的也一样）则一切正常。
+///
+/// 所以面板给 MSIX 版桌面端切资料目录时，联结点要建在这里，不能建在 `%APPDATA%\Claude`（`qb-accounts`）。
+pub fn container_roaming(local: &Path, family: &str) -> Option<PathBuf> {
+    is_plain_name(family).then(|| {
+        local
+            .join("Packages")
+            .join(family)
+            .join("LocalCache")
+            .join("Roaming")
+    })
+}
+
+/// [`find`] 的结果在进程里留五分钟（查不到也留，查询失败只留一分钟）。
+///
+/// 账户页、用量统计每分钟都要问一次「桌面端是不是 MSIX 版」，每次起一个 PowerShell 太重
+/// （0.25.18 刚把每分钟的空转收掉）。装 / 卸 MSIX 版之后最多五分钟就跟上；
+/// 面板自己装、卸、切账户之前用 [`forget`] 清掉，下一次就是新查的。
+pub fn cached() -> Option<MsixDesktop> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static CACHE: Mutex<Option<(Instant, Duration, Option<MsixDesktop>)>> = Mutex::new(None);
+    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let stale = FORGET.load(std::sync::atomic::Ordering::Relaxed);
+    if let Some((at, ttl, value)) = guard.as_ref() {
+        if !stale && at.elapsed() < *ttl {
+            return value.clone();
+        }
+    }
+    let (ttl, value) = match find() {
+        Ok(v) => (Duration::from_secs(300), v),
+        Err(_) => (Duration::from_secs(60), None),
+    };
+    *guard = Some((Instant::now(), ttl, value.clone()));
+    FORGET.store(false, std::sync::atomic::Ordering::Relaxed);
+    value
+}
+
+static FORGET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 让下一次 [`cached`] 重新查（装 / 卸 / 切换之前调）。
+pub fn forget() {
+    FORGET.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// 把脚本输出变成 [`MsixDesktop`]。**纯函数**：`exists` 回答「这个别名文件在不在」。
 ///
 /// 好几份（新旧版本并排登记、企业另分发了一份）取版本最大的那份；主程序挑法：清单里
@@ -175,6 +232,11 @@ pub fn parse(
             exe: install_dir.join(rel),
             install_dir,
             alias,
+            family: if is_plain_name(&row.family) {
+                row.family.clone()
+            } else {
+                String::new()
+            },
         };
         let key = super::inventory::version_key(&row.version);
         if best.as_ref().is_none_or(|(k, _)| key > *k) {
@@ -313,6 +375,20 @@ mod tests {
     fn a_package_whose_manifest_could_not_be_read_is_skipped() {
         let none = r#"[{"Version":"1.0.0.0","InstallLocation":"C:\\WA\\Claude_1","Family":"F","Apps":[]}]"#;
         assert_eq!(parse(none, Some(&local()), &|_| true).unwrap(), None);
+    }
+
+    /// 包家族名从登记里读，拼出包的私有 Roaming；不像目录名的家族名不拼。
+    #[test]
+    fn the_container_roaming_comes_from_the_registered_family() {
+        let l = local();
+        let m = parse(REAL, Some(&l), &|_| false).unwrap().unwrap();
+        assert_eq!(m.family, "Claude_pzs8sxrjxfjjc");
+        assert_eq!(
+            container_roaming(&l, &m.family).unwrap(),
+            l.join(r"Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming")
+        );
+        assert!(container_roaming(&l, "").is_none());
+        assert!(container_roaming(&l, r"..\x").is_none());
     }
 
     /// 脚本守 `killswitch` 那条规矩：没有双引号、不拼路径。

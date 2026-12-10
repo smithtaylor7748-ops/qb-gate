@@ -148,16 +148,34 @@ pub async fn winget_install(
     // 桌面端的位置是官方安装器定的（Squirrel 写死在 %LOCALAPPDATA%\AnthropicClaude），
     // 面板接管不了它的目录 —— 那就把实际装在哪从卸载登记里读出来记下，不靠猜。
     if target == InstallTarget::ClaudeDesktop {
-        match winget::desktop_install_location().await {
-            Some(loc) => {
-                let line = format!("桌面端装在 {loc}（官方安装器定的位置，面板接管不了，已记下）");
-                crate::audit::write(&line);
-                log.push(line);
+        // 2026-12-10 起官方装的是 MSIX 包：位置归 Windows 管，没有卸载登记。刚装完，缓存作废。
+        crate::install::claude_msix::forget();
+        let msix = tokio::task::spawn_blocking(crate::install::claude_msix::find)
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .flatten();
+        if let Some(m) = msix {
+            let line = format!(
+                "桌面端是 MSIX 版 {}，装在 {}（Windows 管的位置，面板不接管）",
+                m.version,
+                m.install_dir.display()
+            );
+            crate::audit::write(&line);
+            log.push(line);
+        } else {
+            match winget::desktop_install_location().await {
+                Some(loc) => {
+                    let line =
+                        format!("桌面端装在 {loc}（官方安装器定的位置，面板接管不了，已记下）");
+                    crate::audit::write(&line);
+                    log.push(line);
+                }
+                None => log.push(
+                    "注册表里没读到桌面端的卸载登记，按默认位置 %LOCALAPPDATA%\\AnthropicClaude 认"
+                        .into(),
+                ),
             }
-            None => log.push(
-                "注册表里没读到桌面端的卸载登记，按默认位置 %LOCALAPPDATA%\\AnthropicClaude 认"
-                    .into(),
-            ),
         }
     }
 

@@ -1,12 +1,12 @@
-<!-- release-notes: 0.25.19 -->
+<!-- release-notes: 0.25.20 -->
 <!-- zh -->
 
-修好 Claude 桌面端更新成 MSIX 版之后点「启动」报「找不到启动存根」的问题。官方桌面端这次更新把安装方式换成了 MSIX 包，原来的 `%LOCALAPPDATA%\AnthropicClaude` 整个删掉了；现在面板会自动从系统的应用包登记里找到 MSIX 版，经它自带的启动入口打开（跟从开始菜单打开一样），起之前照样先验出口 IP。原来的装法照旧支持。
+修好 Claude 桌面端更新成 MSIX 版之后「对话存不下、关掉就从列表里消失、提示 Couldn't save this session」的问题。根子在面板：用过「桌面端跟着切账户」的机器上，`%APPDATA%\Claude` 是面板建的目录联结点，MSIX 版经这种联结点新建不了文件，会话和设置一条都存不下。现在桌面端是 MSIX 版时，面板把这个联结点挪进桌面端自己的包目录（指向不变、资料一个字节不动），切账户也改在那里切。面板启动时和从面板打开桌面端之前会自动挪一次；桌面端开着时不动 —— 装好这一版后关掉 Claude 桌面端，再从面板打开即可。之前没存下的对话，Claude Code 的转写还在，可以在桌面端「Help → Troubleshooting → Import Claude Code CLI Sessions」导回来。
 
-MSIX 版的程序文件归系统管，面板没法再给它「上锁」防止绕过面板直接打开。补位的办法：只要 Claude 桌面端开着，看门狗就按你在 IP 锁里设的巡检间隔核出口 IP，不对就关掉，从开始菜单直接打开的也一样；IP 正常时什么都不动。
+顺带补齐 MSIX 版的其它几处：完全卸载桌面端改用卸载 MSIX 包；「软件」页搬盘说明改成到 Windows 设置里移动；新机器上 MSIX 版把资料放在包目录里时，用量与会话归属也读得到。
 
 <!-- en -->
 
-Fixed "cannot find the Claude Desktop launcher stub" after Claude Desktop updated itself to the MSIX package: the old Squirrel install under `%LOCALAPPDATA%\AnthropicClaude` is removed by that update. The panel now locates the MSIX package through the system package registry (publisher Anthropic; package name, version and alias are read from the manifest, nothing is hard-coded) and launches it through its app execution alias, so it gets package identity like a Start menu launch while still inheriting the panel's environment and job. Squirrel installs keep working as before.
+Fixed Claude Desktop (MSIX) failing to save conversations and settings ("Couldn't save this session"; new conversations vanish from the list after quitting) on machines where the panel switches the desktop's account profile. The panel used a directory junction at `%APPDATA%\Claude`; under the MSIX package's file-system virtualization, creating a new file through a junction made outside the package fails with "file already exists", and Claude Desktop saves everything by creating a `*.tmp` file and renaming it. When Claude Desktop is the MSIX package, the panel now places that junction in the package's private `LocalCache\Roaming\Claude` (same target, no profile data touched) and removes the old one, both on account switches and automatically at panel start-up and before launching the desktop from the panel (never while it is running — quit Claude Desktop once and reopen it from the panel). Conversations that were not saved still have their Claude Code transcripts and can be brought back with Help → Troubleshooting → Import Claude Code CLI Sessions in Claude Desktop.
 
-MSIX files cannot be execution-locked, so the watchdog now checks the exit IP whenever a Claude Desktop process is running, even when the gate was never opened (for example after starting Claude from the Start menu), at the inspection interval you set in IP Lock, and closes it through the normal gate shutdown if the IP does not pass. A passing check changes nothing and never reopens the gate.
+Also for the MSIX package: full uninstall removes it with `Remove-AppxPackage`, the Software page points to Windows Settings for moving it to another drive, and usage and session ownership are read from the package's private folder when the desktop keeps its data there.

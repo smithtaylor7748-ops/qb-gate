@@ -624,6 +624,16 @@ fn where_now(app: &str) -> Result<RelocateWhere> {
             w.path = show(&p.link);
             w.real = show(&p.real);
             w.note = "整份复制到 <新目录>\\AnthropicClaude，核对后原位置换成指向它的目录联结点；只许本机固定 NTFS 盘。随时可以「迁回」。".into();
+            // 2026-12-10 起官方桌面端自己更新成 MSIX 包：没有 AnthropicClaude 了，它归 Windows 管，跟 Codex 桌面端一样不搬。
+            if !p.installed && !p.relocated {
+                if let Ok(Some(m)) = install::claude_msix::find() {
+                    w.installed = true;
+                    w.can_move = false;
+                    w.path = Some(m.install_dir.display().to_string());
+                    w.real = None;
+                    w.note = "这是 MSIX 版（官方 2026-12 起的装法），归 Windows 管，面板不搬它：在 Windows 设置 → 应用 → 已安装的应用 → Claude → 移动 里换盘，然后回来点「重新核对位置」。".into();
+                }
+            }
         }
         "codex-desktop" => {
             let d = install::codex_desktop::detect().ok();

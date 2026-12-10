@@ -233,6 +233,15 @@ pub async fn collect(target: Target) -> Result<Facts> {
         Target::ClaudeDesktop => {
             // 桌面端的存根与它带的副本仍然来自 inventory。
             f.installs = crate::install::inventory::scan(&roots);
+            // MSIX 版（2026-12-10 起官方的装法）：查不到当没有 —— 规划里只是少一条 AppxRemove，
+            // 界面会照实列出排了哪些，不会把「没扫到」报成「卸掉了」。
+            f.claude_desktop_msix = tokio::task::spawn_blocking(crate::install::claude_msix::find)
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .flatten()
+                .map(|m| m.family)
+                .filter(|f| !f.is_empty());
             let ar = crate::accounts::AccountRoots::current();
             let mut dirs_: Vec<PathBuf> = Vec::new();
             if let Some(a) = roaming.as_ref() {

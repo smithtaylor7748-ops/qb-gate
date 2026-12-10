@@ -212,6 +212,8 @@ pub struct Facts {
     pub browser_data: Vec<PathBuf>,
     /// Codex 桌面端的 Store 包在不在（`Get-AppxPackage` 查到的）。
     pub codex_desktop_package: bool,
+    /// Claude 桌面端的 MSIX 包的包家族名（`claude_msix::find` 查到的；Squirrel 版或没装是 `None`）。
+    pub claude_desktop_msix: Option<String>,
     /// 反重力两个产品的安装目录（此刻存在的）。整目录删，不逐个核 exe。
     pub antigravity_dirs: Vec<PathBuf>,
     /// Gemini CLI 是不是 npm 全局装的。
@@ -457,15 +459,29 @@ fn plan_codex(f: &Facts, out: &mut Vec<Item>) {
 
 fn plan_desktop(f: &Facts, out: &mut Vec<Item>) {
     let t = Target::ClaudeDesktop;
-    // 桌面端的位置被官方安装器写死，面板接管不了 —— 走 winget 卸载，
-    // 而不是逐个删文件。
-    out.push(Item::new(
-        t,
-        Category::Program,
-        Action::WingetUninstall,
-        "Anthropic.Claude",
-        "官方安装器装的桌面端",
-    ));
+    // 2026-12-10 起官方桌面端自己更新成 MSIX 包：走 `Remove-AppxPackage`（`WindowsApps` 下的文件只有
+    // 部署服务能动），包家族名是系统登记里读出来的。
+    if let Some(family) = &f.claude_desktop_msix {
+        out.push(Item::new(
+            t,
+            Category::Program,
+            Action::AppxRemove,
+            family.clone(),
+            "MSIX 包（Get-AppxPackage 按发布者 Anthropic 查到；官方 2026-12 起的装法）",
+        ));
+    }
+    // Squirrel 装法的位置被官方安装器写死，面板接管不了 —— 走 winget 卸载，而不是逐个删文件。
+    // 只剩 MSIX 版时不排这一条：winget 认不出它，只会多一条「卸载失败」。
+    let squirrel = f.installs.iter().any(|i| i.kind == Kind::DesktopStub);
+    if squirrel || f.claude_desktop_msix.is_none() {
+        out.push(Item::new(
+            t,
+            Category::Program,
+            Action::WingetUninstall,
+            "Anthropic.Claude",
+            "官方安装器装的桌面端",
+        ));
+    }
     for i in &f.installs {
         if matches!(i.kind, Kind::DesktopStub | Kind::DesktopManaged) {
             out.push(Item::new(
@@ -713,6 +729,24 @@ mod tests {
             },
         );
         assert!(none.iter().all(|i| i.action != Action::AppxRemove));
+    }
+
+    /// 只剩 MSIX 版的桌面端：卸 MSIX 包，不排一条注定失败的 winget 卸载。
+    #[test]
+    fn an_msix_claude_desktop_is_removed_as_a_package() {
+        let f = Facts {
+            claude_desktop_msix: Some("Claude_pzs8sxrjxfjjc".into()),
+            ..Facts::default()
+        };
+        let items = plan(Target::ClaudeDesktop, &f);
+        assert!(items
+            .iter()
+            .any(|i| i.action == Action::AppxRemove && i.subject == "Claude_pzs8sxrjxfjjc"));
+        assert!(items.iter().all(|i| i.action != Action::WingetUninstall));
+        // 没装 MSIX 版：跟以前一样走 winget。
+        let plain = plan(Target::ClaudeDesktop, &Facts::default());
+        assert!(plain.iter().any(|i| i.action == Action::WingetUninstall));
+        assert!(plain.iter().all(|i| i.action != Action::AppxRemove));
     }
 
     /// 反重力整目录删（IDE 壳可能是第三方签的），两个目录都在清单里，一个 DeleteFile 都没有。

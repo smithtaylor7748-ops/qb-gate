@@ -1444,6 +1444,15 @@ pub async fn launch(
     } else {
         crate::launch::resolve(target)?
     };
+    // MSIX 版桌面端：面板以前建在 %APPDATA%\Claude 上的资料联结点会让它什么都存不下（`accounts` 文件头），
+    // 起之前挪进包里 —— 指向不变，不是换账户。开着就不动：在跑着的桌面端脚下挪它的资料目录不安全。
+    if client == Client::ClaudeDesktop
+        && crate::killswitch::desktop_running().is_ok_and(|running| !running)
+    {
+        if let Err(e) = crate::accounts::repair_desktop_link() {
+            crate::audit::write(&format!("桌面端资料联结点没挪成（照常启动）：{e}"));
+        }
+    }
     // ⛔ 桌面端是 Electron 单实例：已经在跑的时候再起一遍，只会把旧窗口
     // 拉到前面，**新给的环境变量一个都不生效**。不拦的话症状是
     // 「点了启动，窗口是弹出来了，可它走的还是官方」—— 没有任何报错，
