@@ -110,10 +110,14 @@ fn read_manifest(dir: &Path) -> Probe {
 mod tests {
     use super::*;
 
+    /// 每条单测一个目录。带计数：同一进程里并行的两条单测拿到同一个时间戳时（CI 上撞到过，
+    /// 2026-12-10），一条收尾删目录，另一条写文件就报「找不到路径」。
     fn temp() -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "qb-ext-folder-{}-{}",
+            "qb-ext-folder-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
