@@ -36,6 +36,10 @@
 //! | `Editor` | VS Code / Cursor / Windsurf 等扩展自带的 `claude.exe` | ✅ | — |
 //! | `DesktopStub` | `%LOCALAPPDATA%\AnthropicClaude\claude.exe`（桌面端存根） | ✅ | — |
 //!
+//! MSIX 版桌面端本身（2026-12-10 起官方更新默认换成了它）不在这张表里：它要问系统的包登记
+//! （`Get-AppxPackage`），而这个文件只读文件系统 —— 在 [`super::claude_msix`]，启动与软件页都从那里拿。
+//! 它锁不上，进这张表也只会永远显示「没锁上」。
+//!
 //! 永远不收：`AnthropicClaude\app-*` 下那份（加 Deny 桌面端开新窗口就崩，档案 §1 第 2 条）、
 //! 任何 Electron 应用目录里的 `claude.exe`（同一个道理）、`claude-code-cli\` 下的 vendored 副本。
 //!

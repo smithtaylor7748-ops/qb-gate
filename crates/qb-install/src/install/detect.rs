@@ -126,74 +126,45 @@ pub async fn claude_desktop() -> Software {
         };
     }
 
-    // 没有 Squirrel 存根时再看是不是 MSIX 装的（企业分发常见）。
-    // 那种装法面板管不了：WindowsApps 下的文件改不了 ACL，也没有存根可以拉起。
-    // 如实说出来，别报成「未安装」让人再去装一份。
-    if let Some(m) = msix_desktop().await {
-        return Software {
+    // 没有 Squirrel 存根时再看是不是 MSIX 装的（2026-12-10 起官方更新默认换成了它）。
+    // 面板照样能起它（`launch::msix_launcher`），只是 WindowsApps 下的文件改不了 ACL、执行锁加不上 ——
+    // 补位的是看门狗「桌面端开着就核 IP」。位置表与启动共用 `claude_msix` 那一张。
+    let msix = tokio::task::spawn_blocking(super::claude_msix::find)
+        .await
+        .unwrap_or_else(|e| {
+            Err(crate::error::GateError::Other(format!(
+                "查 MSIX 包的线程异常退出：{e}"
+            )))
+        });
+    match msix {
+        Ok(Some(m)) => Software {
             id: "claude-desktop",
             name: "Claude 桌面端",
             installed: true,
-            version: m.version,
-            path: m.location.map(PathBuf::from),
+            version: Some(m.version.clone()),
+            path: Some(m.exe.clone()),
             advisory: Some(
-                "这是 MSIX 方式装的桌面端：执行锁加不到它身上，面板也不能替你启动它，\
-                 请从开始菜单打开。看门狗在出口 IP 不对时仍会关掉它。"
-                    .into(),
+                "MSIX 装法：执行锁加不上；桌面端开着时看门狗一直核出口 IP，不对就关。".into(),
             ),
-        };
+        },
+        Ok(None) => Software {
+            id: "claude-desktop",
+            name: "Claude 桌面端",
+            installed: false,
+            version: None,
+            path: None,
+            advisory: None,
+        },
+        // 查不成不等于没装（§7.17）：照实说，别让人再去装一份。
+        Err(e) => Software {
+            id: "claude-desktop",
+            name: "Claude 桌面端",
+            installed: false,
+            version: None,
+            path: None,
+            advisory: Some(format!("没找到 Squirrel 装法的桌面端，查 MSIX 包失败：{e}")),
+        },
     }
-
-    Software {
-        id: "claude-desktop",
-        name: "Claude 桌面端",
-        installed: false,
-        version: None,
-        path: None,
-        advisory: None,
-    }
-}
-
-struct MsixPackage {
-    version: Option<String>,
-    location: Option<String>,
-}
-
-/// 查 MSIX 版桌面端。发布者含 Anthropic、名字含 Claude。
-///
-/// ⚠ 本机没有 MSIX 版，这段只对着 `Get-AppxPackage` 的文档写，没在实机上见过真包。
-/// 查询失败就当没有 —— 这只影响「装没装」的显示，不影响任何锁。
-#[cfg(windows)]
-async fn msix_desktop() -> Option<MsixPackage> {
-    const SCRIPT: &str = r#"
-$ErrorActionPreference = 'Stop'
-$p = @(Get-AppxPackage | Where-Object { $_.Publisher -like '*Anthropic*' -and $_.Name -like '*Claude*' } | ForEach-Object {
-  [pscustomobject]@{ Version = [string]$_.Version; InstallLocation = [string]$_.InstallLocation }
-})
-ConvertTo-Json -InputObject $p -Compress
-"#;
-    let out = crate::process::powershell_tokio(SCRIPT)
-        .output()
-        .await
-        .ok()?;
-    let v: serde_json::Value =
-        serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).ok()?;
-    let first = v.as_array()?.first()?;
-    Some(MsixPackage {
-        version: first
-            .get("Version")
-            .and_then(|x| x.as_str())
-            .map(String::from),
-        location: first
-            .get("InstallLocation")
-            .and_then(|x| x.as_str())
-            .map(String::from),
-    })
-}
-
-#[cfg(not(windows))]
-async fn msix_desktop() -> Option<MsixPackage> {
-    None
 }
 
 /// 官方 Gemini CLI（`@google/gemini-cli`）的包目录可能落在哪。

@@ -127,26 +127,25 @@ impl LaunchTarget {
 /// 中转会话起哪个文件（2026-11-13）。**都是不上锁的那一份**，见 [`LaunchTarget::gated_for`]。
 ///
 /// * Claude Code：面板数据目录里的中转专用副本（[`relay_cli`]）；
-/// * 桌面端：直接起当前版本的 `app-<版本>\claude.exe` —— 它本来就不上锁（硬约束 2：一加桌面端开新窗口就崩），
+/// * 桌面端：Squirrel 装法直接起当前版本的 `app-<版本>\claude.exe` —— 它本来就不上锁（硬约束 2：一加桌面端开新窗口就崩），
 ///   上锁的只有根上的存根，而存根做的事就是挑最大的那个 `app-*` 起它（[`inventory::desktop_app_dir`] 同一套挑法）；
+///   MSIX 装法（2026-12-10 起）跟官方起的是同一个文件（[`claude_msix`]）—— 它本来就锁不上，不存在「起那份不上锁的」；
 /// * Codex：Store 版不在锁的清单里，跟官方起的是同一个。
 ///
 /// [`inventory::desktop_app_dir`]: crate::install::inventory::desktop_app_dir
+/// [`claude_msix`]: crate::install::claude_msix
 pub fn resolve_relay(target: LaunchTarget) -> Result<PathBuf> {
     match target {
         LaunchTarget::ClaudeCode => relay_cli(),
         LaunchTarget::ClaudeDesktop => {
             let local = dirs::data_local_dir().unwrap_or_default();
-            crate::install::inventory::desktop_app_dir(&local)
+            if let Some(exe) = crate::install::inventory::desktop_app_dir(&local)
                 .map(|(_, dir)| dir.join("claude.exe"))
                 .filter(|p| p.is_file())
-                .ok_or_else(|| {
-                    GateError::Other(
-                        "找不到 Claude 桌面端（%LOCALAPPDATA%\\AnthropicClaude\\app-<版本>\\claude.exe）。\
-                         没装的话先在「软件」页装好；MSIX 方式装的桌面端面板起不了。"
-                            .into(),
-                    )
-                })
+            {
+                return Ok(exe);
+            }
+            msix_launcher()
         }
         LaunchTarget::Codex => resolve(target),
         LaunchTarget::Antigravity | LaunchTarget::AntigravityIde => {
@@ -278,6 +277,27 @@ pub fn desktop_stub() -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
+/// MSIX 版桌面端从哪个文件起（2026-12-10：官方更新把 Squirrel 装法整份换成了 MSIX，存根跟着没了）。
+///
+/// 有应用执行别名起别名（带包身份、继承面板给的环境变量），没有才起包里的主程序，
+/// 理由见 [`claude_msix`]。官方与中转起的是同一个：MSIX 版本来就锁不上，也就没有「不上锁的那份」。
+///
+/// [`claude_msix`]: crate::install::claude_msix
+pub fn msix_launcher() -> Result<PathBuf> {
+    match crate::install::claude_msix::find() {
+        Ok(Some(m)) => Ok(m.launcher().to_path_buf()),
+        Ok(None) => Err(GateError::Other(
+            "找不到 Claude 桌面端：既没有 Squirrel 装法的启动存根（%LOCALAPPDATA%\\AnthropicClaude\\claude.exe），\
+             也没查到 Anthropic 发布的 MSIX 包。没装的话先在「环境与安装」里装好。"
+                .into(),
+        )),
+        // 查不到不许降级成「没装」（§7.17）：照实说是哪一步没查成。
+        Err(e) => Err(GateError::Other(format!(
+            "没有 Squirrel 装法的桌面端启动存根，查 MSIX 包也没查成：{e}"
+        ))),
+    }
+}
+
 /// 决定要起哪个文件。
 pub fn resolve(target: LaunchTarget) -> Result<PathBuf> {
     match target {
@@ -291,14 +311,13 @@ pub fn resolve(target: LaunchTarget) -> Result<PathBuf> {
                     GateError::Other("找不到 Claude Code，请先在「环境与安装」里装好。".into())
                 })
         }
-        LaunchTarget::ClaudeDesktop => desktop_stub().ok_or_else(|| {
-            GateError::Other(
-                "找不到 Claude 桌面端的启动存根（%LOCALAPPDATA%\\AnthropicClaude\\claude.exe）。\
-                 没装的话先在「环境与安装」里装好；如果是 MSIX 方式装的，请从开始菜单打开 ——\
-                 面板没法替 MSIX 版上锁或启动。"
-                    .into(),
-            )
-        }),
+        // Squirrel 装法起存根（上着锁，放行时解开）；没有存根再找 MSIX 包（2026-12-10 起官方更新默认换成了它）。
+        // MSIX 版执行锁加不上，起之前照样验 IP、持租约、挂看门狗；开始菜单直接起的那份靠看门狗
+        // 「桌面端开着就核 IP」收（`gate_ops::run_watchdog`）。
+        LaunchTarget::ClaudeDesktop => match desktop_stub() {
+            Some(stub) => Ok(stub),
+            None => msix_launcher(),
+        },
         // 与检测共用同一份候选路径表，免得「检测到的那份」和「启动的那份」
         // 不是同一个。
         LaunchTarget::Codex => crate::install::codex_desktop::detect()?

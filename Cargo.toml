@@ -32,7 +32,7 @@ resolver = "2"
 members = ["src-tauri", "crates/*"]
 
 [workspace.package]
-version = "0.25.18"
+version = "0.25.19"
 edition = "2021"
 rust-version = "1.89"
 license = "AGPL-3.0-only"
@@ -166,6 +166,9 @@ windows = { version = "0.58", features = [
   # DPAPI：中转站的 API Key 靠它加密落盘，见 qb-platform 的 secret.rs。
   "Win32_Security_Cryptography",
   "Win32_System_Threading",
+  # 看门狗每一轮看「桌面端开没开着」（2026-12-10，MSIX 版锁不上）：ToolHelp 快照，不起 PowerShell。
+  # 只用 CreateToolhelp32Snapshot / Process32FirstW / Process32NextW，见 qb-platform 的 process.rs。
+  "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_JobObjects",
   "Win32_System_Memory",
   "Win32_Storage_FileSystem",

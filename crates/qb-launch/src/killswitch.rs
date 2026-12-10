@@ -695,6 +695,33 @@ pub fn desktop_processes() -> Result<Vec<(u32, String)>> {
     Ok(Vec::new())
 }
 
+/// 桌面端主程序开着吗 —— 看门狗**每一轮**问的那一句（2026-12-10）。
+///
+/// 跟 [`desktop_processes`] 同一个认法（[`inventory::is_desktop_process_path`]：Squirrel 的
+/// `AnthropicClaude\`、MSIX 的 `WindowsApps\Claude_…\`），但不起 PowerShell：巡检间隔最短一秒，
+/// 这里走 ToolHelp 快照（[`crate::process::images_named`]）。只看叫 `claude.exe` 的，`Update.exe` 不算。
+///
+/// 路径读不出来的（以管理员身份跑的）不算：面板不提权、本来就关不掉它（§16.8），算进来只会让
+/// 看门狗每一轮都去收一个收不掉的进程、每一轮写一条「没关掉」。**快照拿不到返回 `Err`**，由调用方定怎么算。
+///
+/// [`inventory::is_desktop_process_path`]: crate::install::inventory::is_desktop_process_path
+pub fn desktop_running() -> Result<bool> {
+    let local = dirs::data_local_dir();
+    Ok(any_desktop(
+        &crate::process::images_named("claude.exe")?,
+        local.as_deref(),
+    ))
+}
+
+/// [`desktop_running`] 的判定那一半。**纯函数**。
+pub fn any_desktop(procs: &[(u32, Option<String>)], local: Option<&std::path::Path>) -> bool {
+    procs.iter().any(|(_, path)| {
+        path.as_deref().is_some_and(|p| {
+            crate::install::inventory::is_desktop_process_path(std::path::Path::new(p), local)
+        })
+    })
+}
+
 /// 关掉桌面端。看门狗「查不到 IP 立即关闭桌面端」走的就是这条。
 ///
 /// 返回关掉了几个。**枚举失败或一个都没关掉（而明明有）时返回 `Err`** ——
@@ -1537,6 +1564,93 @@ mod tests {
             "空输出只可能是出错了"
         );
         assert!(parse_desktop_rows("not json", None).is_err());
+    }
+
+    /// 2026-12-10 官方更新把桌面端换成了 MSIX：这是本机实测的进程路径。
+    const MSIX_EXE: &str =
+        r"C:\Program Files\WindowsApps\Claude_18.57950.2.0_x64__pzs8sxrjxfjjc\app\Claude.exe";
+
+    /// IP 一变就关的那条链对 MSIX 版不能断：枚举认得它、证据收它、角色算桌面端（关停范围按角色筛）。
+    #[test]
+    fn the_msix_desktop_is_found_classified_and_counted_as_the_desktop() {
+        let local = std::path::Path::new(r"C:\Users\me\AppData\Local");
+        let roaming = std::path::Path::new(r"C:\Users\me\AppData\Roaming");
+        let raw = format!(
+            r#"[{{"ProcessId":21,"ExecutablePath":{}}}]"#,
+            serde_json::to_string(MSIX_EXE).unwrap()
+        );
+        assert_eq!(
+            parse_desktop_rows(&raw, Some(local))
+                .unwrap()
+                .iter()
+                .map(|(p, _)| *p)
+                .collect::<Vec<_>>(),
+            vec![21]
+        );
+        // 映像名大写开头（`Claude.exe`）：签名读不出时也得靠名字收。
+        let p = RawProcess {
+            pid: 21,
+            name: "Claude.exe".into(),
+            path: Some(MSIX_EXE.into()),
+            ..Default::default()
+        };
+        let e = classify(&p, "", Some(local)).expect("MSIX 版桌面端必须被收");
+        assert_eq!(role_of(&p, e, Some(local), Some(roaming)), Role::Desktop);
+        // 门禁驱动的关停（IP 一变）收它。
+        assert_eq!(
+            in_scope(
+                vec![target(21, Role::Desktop)],
+                Scope::Gate { antigravity: false },
+                |_| false
+            )
+            .len(),
+            1
+        );
+    }
+
+    /// 看门狗每一轮的那一问：MSIX / Squirrel 的桌面端算，Claude Code、路径读不出的不算。
+    #[test]
+    fn any_desktop_counts_only_readable_desktop_paths() {
+        let local = std::path::Path::new(r"C:\Users\me\AppData\Local");
+        assert!(any_desktop(&[(1, Some(MSIX_EXE.into()))], Some(local)));
+        // 包部署在别的盘（设置里改过「新应用保存位置」）：经别名起的进程报的是真实卷上的路径，
+        // 2026-12-10 本机实测就是这一条。
+        assert!(any_desktop(
+            &[(
+                7,
+                Some(
+                    r"D:\WindowsApps\Claude_18.57950.2.0_x64__pzs8sxrjxfjjc\app\claude.exe".into()
+                )
+            )],
+            Some(local)
+        ));
+        assert!(any_desktop(
+            &[(
+                2,
+                Some(r"C:\Users\me\AppData\Local\AnthropicClaude\app-1.2.3\claude.exe".into())
+            )],
+            Some(local)
+        ));
+        assert!(!any_desktop(
+            &[
+                (3, Some(r"C:\Users\me\.local\bin\claude.exe".into())),
+                (
+                    4,
+                    Some(
+                        r"C:\Users\me\AppData\Roaming\Claude\claude-code\2.1.341\e7\claude.exe"
+                            .into()
+                    )
+                ),
+                (5, None),
+                // 应用执行别名那一层目录不是包目录，进程也永远不会是这个路径。
+                (
+                    6,
+                    Some(r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\claude.exe".into())
+                ),
+            ],
+            Some(local)
+        ));
+        assert!(!any_desktop(&[], Some(local)));
     }
 
     #[test]

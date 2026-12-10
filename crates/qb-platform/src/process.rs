@@ -361,6 +361,80 @@ impl KillOnCloseJob {
     }
 }
 
+// ---------------------------------------------------------------- 按名字找进程（不起 PowerShell）
+
+/// 正在跑的、映像名叫 `name`（大小写不敏感，如 `claude.exe`）的进程：PID 与完整路径。
+///
+/// 给看门狗**每一轮**用的（2026-12-10，MSIX 版桌面端加不了执行锁，「桌面端开着就核 IP」靠它）：
+/// 巡检间隔是使用者在 IP 锁里设的（`gate_check_interval_secs`，1–30 秒，默认 5 秒），最短一秒一轮，
+/// 每轮起一个 PowerShell 跑 `Get-CimInstance` 太重；这里直接 ToolHelp 快照 +
+/// `QueryFullProcessImageNameW`，一轮不到几毫秒。只读，不碰任何进程。
+///
+/// 路径读不出来（别的用户的、以管理员身份跑的）给 `None` —— 是「读不出」，不是「没有」，
+/// 调用方自己决定怎么算（§7.17）。**快照本身拿不到返回 `Err`**，不许退化成空清单。
+#[cfg(windows)]
+pub fn images_named(name: &str) -> crate::error::Result<Vec<(u32, Option<String>)>> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }
+        .map_err(|e| crate::error::GateError::Other(format!("拍不到进程快照：{e}")))?;
+    let mut out = Vec::new();
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok();
+    while more {
+        let len = entry
+            .szExeFile
+            .iter()
+            .position(|c| *c == 0)
+            .unwrap_or(entry.szExeFile.len());
+        let exe = String::from_utf16_lossy(&entry.szExeFile[..len]);
+        if exe.eq_ignore_ascii_case(name) {
+            let pid = entry.th32ProcessID;
+            let path = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+                .ok()
+                .and_then(|h| {
+                    let mut buf = vec![0u16; 32768];
+                    let mut size = buf.len() as u32;
+                    let ok = unsafe {
+                        QueryFullProcessImageNameW(
+                            h,
+                            PROCESS_NAME_WIN32,
+                            PWSTR(buf.as_mut_ptr()),
+                            &mut size,
+                        )
+                    }
+                    .is_ok();
+                    unsafe {
+                        let _ = CloseHandle(h);
+                    }
+                    ok.then(|| String::from_utf16_lossy(&buf[..size as usize]))
+                });
+            out.push((pid, path));
+        }
+        more = unsafe { Process32NextW(snapshot, &mut entry) }.is_ok();
+    }
+    unsafe {
+        let _ = CloseHandle(snapshot);
+    }
+    Ok(out)
+}
+
+#[cfg(not(windows))]
+pub fn images_named(_name: &str) -> crate::error::Result<Vec<(u32, Option<String>)>> {
+    Ok(Vec::new())
+}
+
 // ---------------------------------------------------------------- PowerShell
 
 /// 把输出编码钉死成 UTF-8 的前奏。

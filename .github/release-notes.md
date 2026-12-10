@@ -1,12 +1,12 @@
-<!-- release-notes: 0.25.18 -->
+<!-- release-notes: 0.25.19 -->
 <!-- zh -->
 
-修掉概览页与用量明细页每分钟把全部历史会话从头读一遍的问题：之前会话记录涨到几个 GB 后，面板缩到托盘里也会每分钟整份重读，常驻吃 1–2 个 CPU 核心、反复涨落内存导致整机卡顿。现在后端按「路径 + 长度 + 修改时间」在内存里做增量缓存（不落盘），没变化的文件不再重读、新追加的转写只核对首尾锚点后接着读尾部，同时把 Claude 桌面端归属索引、Codex、反重力（含 WAL）全部纳入缓存并用独立互斥锁合并并发请求（不挡看门狗）。实测约 5.9 GB / 739 份转写下，热刷新读取 0 字节、耗时约 35 毫秒，统计结果与原来逐项一致。
+修好 Claude 桌面端更新成 MSIX 版之后点「启动」报「找不到启动存根」的问题。官方桌面端这次更新把安装方式换成了 MSIX 包，原来的 `%LOCALAPPDATA%\AnthropicClaude` 整个删掉了；现在面板会自动从系统的应用包登记里找到 MSIX 版，经它自带的启动入口打开（跟从开始菜单打开一样），起之前照样先验出口 IP。原来的装法照旧支持。
 
-前端三张概览页用量卡与用量明细页同步收口：上一轮没回来不再叠加发请求、请求期间禁用刷新按钮，面板最小化或缩到托盘时自动停止轮询，回到前台立刻刷新一次。
+MSIX 版的程序文件归系统管，面板没法再给它「上锁」防止绕过面板直接打开。补位的办法：只要 Claude 桌面端开着，看门狗就按你在 IP 锁里设的巡检间隔核出口 IP，不对就关掉，从开始菜单直接打开的也一样；IP 正常时什么都不动。
 
 <!-- en -->
 
-Fixed excessive CPU, memory churn, and cached disk read I/O caused by re-reading all local session transcripts from scratch every 60 seconds: backend usage scanners for Claude transcripts, Desktop session ownership index (`local_*.json`), Codex rollouts, and Antigravity SQLite databases (including WAL/journal files) now use a process-wide in-memory incremental cache (no disk cache) keyed by path, length, and modification time. Unchanged files require zero disk reads, appended `.jsonl` files resume incrementally after verifying 256-byte head and tail anchors (falling back to a full re-read on any mismatch, shrink, or rewrite), and concurrent scans serialize behind per-scanner locks without ever holding `operations::exclusive()`. On ~5.9 GB / 739 transcripts, warm scans read 0 bytes in ~35 ms while preserving exact counting parity.
+Fixed "cannot find the Claude Desktop launcher stub" after Claude Desktop updated itself to the MSIX package: the old Squirrel install under `%LOCALAPPDATA%\AnthropicClaude` is removed by that update. The panel now locates the MSIX package through the system package registry (publisher Anthropic; package name, version and alias are read from the manifest, nothing is hard-coded) and launches it through its app execution alias, so it gets package identity like a Start menu launch while still inheriting the panel's environment and job. Squirrel installs keep working as before.
 
-All three overview usage cards and the `/usage` page now share a visibility-aware polling hook (`useVisiblePoll`) that prevents overlapping requests, disables/coalesces manual refreshes while in flight, pauses polling while the window is hidden or minimized to tray, and refreshes immediately upon returning to the foreground.
+MSIX files cannot be execution-locked, so the watchdog now checks the exit IP whenever a Claude Desktop process is running, even when the gate was never opened (for example after starting Claude from the Start menu), at the inspection interval you set in IP Lock, and closes it through the normal gate shutdown if the IP does not pass. A passing check changes nothing and never reopens the gate.

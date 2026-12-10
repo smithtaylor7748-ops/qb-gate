@@ -290,11 +290,33 @@ pub async fn run_watchdog(
             }
         }
         // 本轮按哪一档判：租约里记的那一档说了算，没租约才退回启动时给的。
-        let mode = state.lease.lock().unwrap().mode.unwrap_or(fallback_mode);
-        if !cleanup_blocked
-            && !state.manual_paused.load(Ordering::SeqCst)
-            && (state.lease.lock().unwrap().is_held() || rearm)
-        {
+        let mut mode = state.lease.lock().unwrap().mode.unwrap_or(fallback_mode);
+        let paused = state.manual_paused.load(Ordering::SeqCst);
+        let held = state.lease.lock().unwrap().is_held();
+        // 门没开、也不在重整待命，可桌面端开着（2026-12-10）：照样核 IP，不对就收。
+        //
+        // 官方更新把桌面端换成了 MSIX，`WindowsApps` 下的文件改不了 ACL，执行锁加不到它身上 ——
+        // 从开始菜单直接打开就绕开了「先验 IP 再起」，IP 一变也没人管。Squirrel 装法原来也留着
+        // 同一个口子（`app-*` 不能锁，直接双击能起来）。补位的就是这一问：桌面端开着就核，核不过照
+        // `decide` 收（跟有租约时同一条判定、同一个关停范围）；核得过什么都不做，不开门、不发租约。
+        // 使用者手动暂停 / 应急解锁（`manual_paused`）时不核 —— 那是他明确关掉了门禁。
+        // 巡检间隔照使用者在 IP 锁里设的走（`gate_check_interval`），这一问本身只是一次进程快照。
+        let patrol = !cleanup_blocked
+            && !paused
+            && !held
+            && !rearm
+            && match crate::killswitch::desktop_running() {
+                Ok(running) => running,
+                // 快照拿不到（极少见）：宁可核一次 IP，不当成「没开着」（§7.17）。
+                Err(e) => {
+                    crate::audit::write(&format!("看门狗查桌面端开没开着失败，按开着核 IP：{e}"));
+                    true
+                }
+            };
+        if patrol {
+            mode = watchdog::WatchMode::Desktop;
+        }
+        if !cleanup_blocked && !paused && (held || rearm || patrol) {
             let generation = state.generation.load(Ordering::SeqCst);
             let verdict = judge_now().await;
             let Ok(_guard) = crate::operations::exclusive().await else {
@@ -349,14 +371,21 @@ pub async fn run_watchdog(
                     }
                     watchdog::Tick::StopEverything(reason) => {
                         let result = stop_managed(&state, false).await;
-                        rearm = result.is_ok() && crate::settings::gate_auto_rearm();
+                        // 巡到门外开着的桌面端而收的：门原来就关着，IP 回来之后也不替使用者把门打开
+                        // （重整待命会自动接回租约、解开执行锁 —— 那是给「门开着时被收」准备的）。
+                        rearm = !patrol && result.is_ok() && crate::settings::gate_auto_rearm();
                         unknown_since = None;
                         // 两句都要写：`reason()` 说为什么不通过（四种分得开），
                         // `policy()` 说为什么现在就收。见 `StopReason::policy`。
                         let detail = format!(
-                            "{}（{}）；{}",
+                            "{}（{}）；{}{}",
                             verdict.reason(),
                             reason.policy(),
+                            if patrol {
+                                "门禁没放行时 Claude 桌面端开着（多半是从开始菜单直接打开的，MSIX 版加不了执行锁）；"
+                            } else {
+                                ""
+                            },
                             result
                                 .err()
                                 .map(|e| e.to_string())

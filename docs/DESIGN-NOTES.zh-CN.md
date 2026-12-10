@@ -2,6 +2,20 @@
 
 # 实现笔记
 
+## 2026-12-10（0.25.19）：Claude 桌面端换成 MSIX —— 自动找包、经别名起、看门狗「开着就核」
+
+**起因**：官方桌面端 2026-12-10 自己更新时把 Squirrel 装法整份换成了 MSIX（本机 `Claude_18.57950.2.0_x64__pzs8sxrjxfjjc`），`%LOCALAPPDATA%\AnthropicClaude` 连同存根删光。面板的「启动 Claude 桌面端」只认存根，当场报「找不到 Claude 桌面端的启动存根」；原代码对 MSIX 的态度是「面板不替它起，请从开始菜单打开」。这不是本机的特例：跟着官方更新走的每一台机器都会这样。
+
+**怎么找（`install::claude_msix`）**：问系统的包登记（`Get-AppxPackage` + `Get-AppxPackageManifest`），按「发布者含 Anthropic、名字含 Claude、不是框架包」筛，主程序与应用执行别名都从清单里读。包家族名、版本、别名一个都不写死 —— 版本会变，别名可能改，企业另分发的包家族名也可能不同。没放进 `inventory`：那张表的约定是只读文件系统、不跑程序。查询失败是 `Err`，不降级成「没装」（§7.17）。
+
+**起哪个文件**：有别名起别名（`%LOCALAPPDATA%\Microsoft\WindowsApps\<包家族名>\claude-desktop.exe`，包家族目录里那份只属于这个包，顶层那份同名别名谁后装归谁）。经别名 `CreateProcessW` 起的进程带包身份，跟开始菜单起的那份行为一致，又照常继承面板给的环境块、能放进面板的 Job。真机用面板同一组参数（`CREATE_SUSPENDED` + `CREATE_NO_WINDOW` + 环境块 + `AssignProcessToJobObject`）试过 winget 与 Claude 两个别名，进程都是 `WindowsApps` 下的真身、Job 分配成功。别名被使用者关掉才直接起包里的 `app\Claude.exe`（没有包身份，未验）。官方与中转起的是同一个：MSIX 版本来就锁不上，不存在「起那份不上锁的」。
+
+**锁不上，怎么补**：`WindowsApps` 下的文件归 TrustedInstaller，面板改不了 ACL。原来的模型里执行锁守「下一次启动」、看门狗守「正在跑的」，而看门狗只在门开着（有租约）或重整待命时核 IP —— 门关着时桌面端起不来，用不着核。MSIX 版起得来，于是看门狗多一问：**门没开、不在重整待命、使用者没手动暂停，但桌面端开着** → 照样核一次 IP，判定走同一个 `watchdog::decide`、关停走同一个 `stop_managed(false)`。核得过什么都不做；核不过收掉，且**不置重整待命**（门原来就关着，IP 回来之后不替使用者开门、不发租约、不解执行锁）。Squirrel 的 `app-*` 直接双击原来也是同一个口子，一并补上。
+
+- 「开着吗」每一轮都问，巡检间隔使用者可设 1–30 秒，所以不起 PowerShell：ToolHelp 快照只挑 `claude.exe`，再 `QueryFullProcessImageNameW` 读路径，按 `inventory::is_desktop_process_path` 认（Squirrel 的 `AnthropicClaude\`、MSIX 的 `\WindowsApps\Claude_…\`，盘符不论 —— 本机包部署在 D 盘，经别名起的进程报 `D:\WindowsApps\…`）。调试版一轮约 15 ms。
+- 路径读不出的（以管理员身份跑的）不算：面板不提权、本来就收不掉，算进来只会每一轮收一次、每一轮记一条「没关掉」。快照本身拿不到才按「开着」核一次 IP。
+- 没选 IFEO（`Image File Execution Options\Claude.exe` 的 `Debugger` 把启动劫持到面板）：要写 HKLM、要管理员，按映像名生效还会连带 Claude Code 的 `claude.exe`，而且正是杀软盯的持久化手法 —— 这个面板已经被 Defender 当木马隔离过四次。
+
 ## 2026-12-04（0.25.18）：用量扫描改为进程内增量缓存 + 前端后台停表与防重叠
 
 ### 为什么改

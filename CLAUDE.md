@@ -1802,6 +1802,18 @@ Claude Code 和 Codex 留在本机的会话记录：列表（按来源筛、搜�
 
 ---
 
+## ⛔ Claude 桌面端可能是 MSIX：别假设 `AnthropicClaude` 在（2026-12-10）
+
+官方桌面端 2026-12-10 自己更新时把 Squirrel 装法整份换成了 MSIX 包，`%LOCALAPPDATA%\AnthropicClaude` 连同存根删光；
+面板只认存根，「启动 Claude 桌面端」当场报错。现在两种都得走得通（开源兼容那一条：别人的机器上可能还是 Squirrel，也可能是企业分发的 MSIX）：
+
+- **找 MSIX 只走 `install::claude_msix`**（问包登记 + 读清单，包家族名、版本、别名都不写死）；启动（`launch::resolve` / `resolve_relay`）、软件页（`detect::claude_desktop`）都从它拿。别在别处再拼 `WindowsApps` 路径。
+- **起别名，不起包里的 exe**：经应用执行别名起的进程带包身份、继承面板的环境块与 Job；别名被关掉才退回 `app\Claude.exe`。
+- **MSIX 版锁不上**（`WindowsApps` 归 TrustedInstaller），所以看门狗多一问（`gate_ops::run_watchdog` 里的 `patrol`）：门没开、不在重整待命、没手动暂停，但桌面端开着 → 照样核 IP，核不过照门禁关停收，**不置重整待命**（门原来就关着，IP 回来也不替使用者开门）。核得过什么都不做。「开着吗」走 `killswitch::desktop_running`（ToolHelp 快照，不起 PowerShell —— 巡检间隔最短一秒）。
+- 进程路径按 `\WindowsApps\Claude_…\` 认、不认盘符：包可以部署在别的盘，经别名起的进程报 `D:\WindowsApps\…`，开始菜单起的报 `C:\Program Files\WindowsApps\…`。
+- **不许用 IFEO（`Image File Execution Options` 的 `Debugger`）去「锁」MSIX 版**：要管理员、按映像名连带 Claude Code、是杀软盯的持久化手法（见「杀软会把这个面板当木马」）。
+- 调试时同样别在真机上点「启动 桌面端」去「验一下」：Claude 已经开着时只会把旧窗口拉到前面；关掉它再起，跑在桌面端里的开发对话就没了。
+
 ## ⛔ 看门狗查不到 IP 就立刻收，两档都没有宽限
 
 `WatchMode::unknown_grace()` 两档都返回 `None`。**这是使用者明确选的严格档，
