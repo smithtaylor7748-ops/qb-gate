@@ -2,6 +2,9 @@
 ; An update keeps the same installed executable path and must retain the opt-in.
 !macro NSIS_HOOK_PREUNINSTALL
   ${If} $UpdateMode <> 1
+    ; The MSIX Claude Desktop launch interception points at this executable.
+    ; Remove it before deleting the executable, or Claude Desktop can no longer start from the Start menu.
+    ExecWait '"$INSTDIR\qb-gate.exe" --msix-desktop-unhook'
     ; Inspect names so an empty or wrong-type backup still reaches Rust validation.
     StrCpy $2 0
     StrCpy $3 0

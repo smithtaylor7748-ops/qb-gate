@@ -1,12 +1,12 @@
-<!-- release-notes: 0.25.20 -->
+<!-- release-notes: 0.25.21 -->
 <!-- zh -->
 
-修好 Claude 桌面端更新成 MSIX 版之后「对话存不下、关掉就从列表里消失、提示 Couldn't save this session」的问题。根子在面板：用过「桌面端跟着切账户」的机器上，`%APPDATA%\Claude` 是面板建的目录联结点，MSIX 版经这种联结点新建不了文件，会话和设置一条都存不下。现在桌面端是 MSIX 版时，面板把这个联结点挪进桌面端自己的包目录（指向不变、资料一个字节不动），切账户也改在那里切。面板启动时和从面板打开桌面端之前会自动挪一次；桌面端开着时不动 —— 装好这一版后关掉 Claude 桌面端，再从面板打开即可。之前没存下的对话，Claude Code 的转写还在，可以在桌面端「Help → Troubleshooting → Import Claude Code CLI Sessions」导回来。
+MSIX 版 Claude 桌面端也锁得住了：官方新装法的程序文件归系统管，不能像原来那样加锁，门关着时从开始菜单照样打得开。现在门关着时，从开始菜单、任务栏、桌面快捷方式、claude:// 链接或开机自启打开桌面端，会被面板拦下并提示你在面板里点「启动」（会先核对出口 IP）；门开着时一切照常。从终端直接敲命令打开的拦不住，仍由看门狗按巡检间隔核 IP 兜底。不需要管理员权限，卸载 QB Gate 时会自动撤掉。
 
-顺带补齐 MSIX 版的其它几处：完全卸载桌面端改用卸载 MSIX 包；「软件」页搬盘说明改成到 Windows 设置里移动；新机器上 MSIX 版把资料放在包目录里时，用量与会话归属也读得到。
+如果你是从 0.25.19 之前升上来的：上一版修好了 MSIX 版桌面端「对话存不下」的问题，装好后关掉 Claude 桌面端、从面板打开一次即可生效。
 
 <!-- en -->
 
-Fixed Claude Desktop (MSIX) failing to save conversations and settings ("Couldn't save this session"; new conversations vanish from the list after quitting) on machines where the panel switches the desktop's account profile. The panel used a directory junction at `%APPDATA%\Claude`; under the MSIX package's file-system virtualization, creating a new file through a junction made outside the package fails with "file already exists", and Claude Desktop saves everything by creating a `*.tmp` file and renaming it. When Claude Desktop is the MSIX package, the panel now places that junction in the package's private `LocalCache\Roaming\Claude` (same target, no profile data touched) and removes the old one, both on account switches and automatically at panel start-up and before launching the desktop from the panel (never while it is running — quit Claude Desktop once and reopen it from the panel). Conversations that were not saved still have their Claude Code transcripts and can be brought back with Help → Troubleshooting → Import Claude Code CLI Sessions in Claude Desktop.
+Claude Desktop's MSIX package can now be locked too. Its program files belong to Windows and can't be locked the old way, so it could be opened from the Start menu while the gate was closed. Now, while the gate is closed, opening Claude Desktop from the Start menu, taskbar, a desktop shortcut, a claude:// link or sign-in startup is stopped by the panel, which asks you to press "Launch" in the panel (the exit IP is checked first); with the gate open everything works as usual. Typing its command in a terminal is not intercepted; the watchdog still checks the IP at the patrol interval for that case. No administrator rights are needed, and uninstalling QB Gate removes the interception.
 
-Also for the MSIX package: full uninstall removes it with `Remove-AppxPackage`, the Software page points to Windows Settings for moving it to another drive, and usage and session ownership are read from the package's private folder when the desktop keeps its data there.
+Coming from a version before 0.25.20: the previous release fixed Claude Desktop (MSIX) failing to save conversations — quit Claude Desktop and open it once from the panel after updating.

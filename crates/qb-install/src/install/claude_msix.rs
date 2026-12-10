@@ -43,6 +43,9 @@ pub struct MsixDesktop {
     pub exe: PathBuf,
     /// 应用执行别名；使用者关掉了就是 `None`。
     pub alias: Option<PathBuf>,
+    /// 包全名（`Claude_<版本>_<架构>__<发布者哈希>`）。启动拦截按它登记（`qb-platform::package_debug`）；
+    /// 包一更新它就变，所以每次上锁都现查。读不到是空串。
+    pub full_name: String,
     /// 包家族名（`Claude_<发布者哈希>`），从系统登记里读，不写死。包的私有数据在
     /// `%LOCALAPPDATA%\Packages\<包家族名>` 下，见 [`container_roaming`]。读不到（不像一个目录名）就是空串。
     pub family: String,
@@ -63,6 +66,8 @@ struct RawPackage {
     install_location: String,
     #[serde(default, rename = "Family")]
     family: String,
+    #[serde(default, rename = "FullName")]
+    full_name: String,
     #[serde(default, rename = "Apps")]
     apps: Vec<RawApp>,
 }
@@ -92,7 +97,7 @@ $rows = @(Get-AppxPackage -Name '*Claude*' | Where-Object { -not $_.IsFramework 
       [pscustomobject]@{ Id = [string]$a.Id; Executable = [string]$a.Executable; Aliases = $aliases }
     })
   } catch { }
-  [pscustomobject]@{ Version = [string]$p.Version; InstallLocation = [string]$p.InstallLocation; Family = [string]$p.PackageFamilyName; Apps = $apps }
+  [pscustomobject]@{ Version = [string]$p.Version; InstallLocation = [string]$p.InstallLocation; Family = [string]$p.PackageFamilyName; FullName = [string]$p.PackageFullName; Apps = $apps }
 })
 ConvertTo-Json -InputObject $rows -Compress -Depth 5
 "#;
@@ -232,6 +237,11 @@ pub fn parse(
             exe: install_dir.join(rel),
             install_dir,
             alias,
+            full_name: if is_plain_name(&row.full_name) {
+                row.full_name.clone()
+            } else {
+                String::new()
+            },
             family: if is_plain_name(&row.family) {
                 row.family.clone()
             } else {
@@ -285,7 +295,7 @@ mod tests {
     use super::*;
 
     /// 2026-12-10 本机 `Get-AppxPackage` 原样输出的形状（四个应用、各带一个别名）。
-    const REAL: &str = r#"[{"Version":"18.57950.2.0","InstallLocation":"C:\\Program Files\\WindowsApps\\Claude_18.57950.2.0_x64__pzs8sxrjxfjjc","Family":"Claude_pzs8sxrjxfjjc","Apps":[{"Id":"Claude","Executable":"app\\Claude.exe","Aliases":["claude-desktop.exe"]},{"Id":"SshAskpass","Executable":"app\\resources\\claude-ssh-askpass.exe","Aliases":["claude-ssh-askpass.exe"]},{"Id":"SshProxy","Executable":"app\\resources\\claude-ssh-proxy.exe","Aliases":["claude-ssh-proxy.exe"]},{"Id":"MakeDataFolder","Executable":"app\\resources\\claude-make-data-folder.exe","Aliases":["claude-make-data-folder.exe"]}]}]"#;
+    const REAL: &str = r#"[{"Version":"18.57950.2.0","InstallLocation":"C:\\Program Files\\WindowsApps\\Claude_18.57950.2.0_x64__pzs8sxrjxfjjc","Family":"Claude_pzs8sxrjxfjjc","FullName":"Claude_18.57950.2.0_x64__pzs8sxrjxfjjc","Apps":[{"Id":"Claude","Executable":"app\\Claude.exe","Aliases":["claude-desktop.exe"]},{"Id":"SshAskpass","Executable":"app\\resources\\claude-ssh-askpass.exe","Aliases":["claude-ssh-askpass.exe"]},{"Id":"SshProxy","Executable":"app\\resources\\claude-ssh-proxy.exe","Aliases":["claude-ssh-proxy.exe"]},{"Id":"MakeDataFolder","Executable":"app\\resources\\claude-make-data-folder.exe","Aliases":["claude-make-data-folder.exe"]}]}]"#;
 
     fn local() -> PathBuf {
         PathBuf::from(r"C:\Users\Demo'Quote [x]\AppData\Local")
@@ -383,6 +393,7 @@ mod tests {
         let l = local();
         let m = parse(REAL, Some(&l), &|_| false).unwrap().unwrap();
         assert_eq!(m.family, "Claude_pzs8sxrjxfjjc");
+        assert_eq!(m.full_name, "Claude_18.57950.2.0_x64__pzs8sxrjxfjjc");
         assert_eq!(
             container_roaming(&l, &m.family).unwrap(),
             l.join(r"Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming")

@@ -2,6 +2,28 @@
 
 # 实现笔记
 
+## 2026-12-10（0.25.21）：MSIX 版的「执行锁」—— 包调试设置做启动拦截
+
+**起因**：MSIX 版的程序归 TrustedInstaller，原来那条 Deny 加不上；0.25.19 只能靠看门狗巡检事后收，门关着时从开始菜单照样打得开、在巡检间隔里跑。
+
+**选了什么**：`IPackageDebugSettings::EnableDebugging`（PLMDebug、Visual Studio 调试打包应用用的同一个接口）。给包登记一条「调试器」命令行之后，这个包每一次经系统激活起进程，系统先把它挂起，再起那条命令行、末尾追加 ` -p <pid> -tid <tid>`，由它恢复线程或者结束进程。设置记在当前用户名下（不要管理员）、重启后还在、撤掉才失效。面板把自己登记成调试器（`gate::msix_hook`），上锁时登记、开门时撤掉，跟 ACL 执行锁走同一组调用点（`lock_all` / `unlock_all`）。
+
+**实测（本机 MSIX 版 18.57950.2.0，都从容器外起进程做）**：
+
+| 起法 | 调试器被叫 | 新进程被挂住 |
+|---|---|---|
+| `explorer shell:AppsFolder\<包家族名>!Claude`（同开始菜单） | ✅ | ✅（3 秒后内存不变），结束成功 |
+| 应用执行别名 `claude-desktop.exe` | ✅ | ❌，跟没登记时一样约 200 ms 跑完 |
+
+用 Rust 实现跑了一遍临时探针（不提交）：读包全名、登记、开始菜单式激活被拦下（挂起中 `QueryFullProcessImageNameW` 读得出 `…\WindowsApps\Claude_…\app\claude.exe`）、结束、撤销（可重复）。
+
+**没选的**：
+- 给应用执行别名加 Deny：别名是 `%LOCALAPPDATA%\Microsoft\WindowsApps` 下归使用者的重解析点文件。拒绝 `RX` 能堵住别名启动，但连 `READ_CONTROL` / `SYNCHRONIZE` / `FILE_READ_ATTRIBUTES` 一起拒了 —— icacls 自己就改不回来（Access is denied），只能用 `NtOpenFile`（只要 `WRITE_DAC`、`FILE_OPEN_REPARSE_POINT`）+ `NtSetSecurityObject` 把原 DACL 写回去；只拒绝执行（`X`）又堵不住；`icacls /deny` 还会顺手从那条「允许」里减掉被拒的权限，撤掉 Deny 也还不回来。外加官方更新包时会重建别名。所以别名那条路留给看门狗。
+- IFEO（`Image File Execution Options` 的 `Debugger`）：要管理员、按映像名连带 Claude Code、正是杀软盯的持久化手法。
+- 让桌面端读不到资料目录（联结点指向一个拒绝访问的目录）：管得住账户，但启动后的行为在跑着这条对话的桌面端上没法试，而且跟切账户的布局缠在一起。
+
+**被叫起时不看磁盘上的租约**：面板退出时会重锁，`lease.json` 却故意留着给下次启动恢复用；按它放行等于面板一退出门就敞开。被叫起本身就说明门是关着的。
+
 ## 2026-12-10（0.25.20）：MSIX 版的 `%APPDATA%` 虚拟化 —— 账户联结点挪进包里
 
 **起因**：0.25.19 让面板起得来 MSIX 版之后，本机桌面端从换成 MSIX 那一刻起**一条会话都存不下**：`main.log` 里 `Failed to save session …: EEXIST: file already exists, open '…\local_….json.tmp'`，一天 502 条，同一处还有 `scheduled-tasks.json.tmp`、插件列表、`ready-for-second-start`。新对话不进列表，界面提示「Couldn't save this session」。那个 `.tmp` 实际并不存在。

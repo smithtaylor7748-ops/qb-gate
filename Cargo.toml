@@ -32,7 +32,7 @@ resolver = "2"
 members = ["src-tauri", "crates/*"]
 
 [workspace.package]
-version = "0.25.20"
+version = "0.25.21"
 edition = "2021"
 rust-version = "1.89"
 license = "AGPL-3.0-only"
@@ -182,6 +182,10 @@ windows = { version = "0.58", features = [
   "Win32_UI_WindowsAndMessaging",
   # 移除槽位时目录被占着：问 Restart Manager 是谁占着（只读，只拿进程名和 pid），见 qb-accounts 的 archive_dir.rs。
   "Win32_System_RestartManager",
+  # MSIX 版桌面端的启动拦截（2026-12-10）：包调试设置 IPackageDebugSettings（CoCreateInstance），
+  # 只用 EnableDebugging / DisableDebugging，见 qb-platform 的 package_debug.rs。
+  "Win32_System_Com",
+  "Win32_UI_Shell",
 ] }
 
 # profile 只认 workspace 根。留在成员 crate 里会被静默忽略 ——

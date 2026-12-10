@@ -27,6 +27,7 @@ pub mod allowlist;
 pub mod hook;
 pub mod judge;
 pub mod lease;
+pub mod msix_hook;
 pub mod targets;
 pub mod watchdog;
 
@@ -125,6 +126,11 @@ pub fn lock_all() -> Result<usize> {
                 Err(e) => failed.push((p, e)),
             }
         }
+        // MSIX 版桌面端加不了 Deny，改登记启动拦截（`msix_hook`）。登记失败只记一笔、不算上锁失败：
+        // 算失败的话关门流程会反复重试、反复收进程，而那条路本来就还有看门狗巡检兜着。
+        if let Some(note) = msix_hook::lock() {
+            crate::audit::write(&note);
+        }
         if !failed.is_empty() {
             return Err(GateError::Other(format!(
                 "已上锁 {n} 个文件，{} 个文件失败：{}",
@@ -156,6 +162,10 @@ pub fn unlock_all() -> Result<usize> {
                 Ok(()) => n += 1,
                 Err(e) => errors.push(format!("{}：{e}", p.display())),
             }
+        }
+        // 门开了：撤掉 MSIX 版桌面端的启动拦截（撤不掉只记一笔 —— 面板自己经别名起它，不受影响）。
+        if let Some(e) = msix_hook::unlock() {
+            crate::audit::write(&e);
         }
         if !errors.is_empty() {
             return Err(GateError::Other(format!(

@@ -19,19 +19,16 @@ Official Claude, Codex and Antigravity accounts, your own API relay routes, the 
 
 The app interface is in Simplified Chinese.
 
-## What's new in 0.25.17
+## What's new in 0.25.21
 
-**Antigravity (Hub) now keeps one sign-in per account.**
+**Keeping up with the official Claude Desktop's new packaging (MSIX).** Since December 2026 the official Claude Desktop moves itself from its old installer to an MSIX package (installed under Windows' WindowsApps, no action on your part). Older panels then can't launch it or lock it, and on computers that let the desktop follow account switches it couldn't even save conversations. These releases cover it point by point:
 
-- Every Antigravity account has its own Hub sign-in, swapped in when you launch the Hub from the panel. A new account opens the Hub at the sign-in screen the first time; once you sign in there it stays with that account, and the other accounts keep theirs.
-- Each account row has a "Hub" badge; click it while it says signed out to launch the Hub with that account. A new account can go straight to "sign in to the Hub".
-- The sign-in you had before upgrading is shown as "unassigned" if the panel can't tell which account it belongs to, and can be assigned to the current account with one click — nothing is lost. The copies are encrypted with Windows' own DPAPI and stay on this computer.
+- **Launches**: the panel finds the MSIX package in the system registry and opens it through its own launcher, checking the exit IP first as before. The old installer keeps working.
+- **Locked**: the MSIX program files belong to Windows and can't be locked the old way. While the gate is closed, opening Claude Desktop from the Start menu, taskbar, a desktop shortcut, a `claude://` link or sign-in startup is now stopped by the panel, which asks you to press "Launch" in the panel (the IP is checked first). Typing its command in a terminal is not intercepted; the watchdog still checks the IP at the patrol interval for that case.
+- **Conversations are saved**: the directory junction the panel uses to switch the desktop's account now lives in the desktop's own package folder. After updating, quit Claude Desktop and open it once from the panel and the junction is moved for you; no profile data is touched. Conversations that were not saved can be brought back with Help → Troubleshooting → Import Claude Code CLI Sessions in Claude Desktop.
+- Full uninstall, the Software page's location and move instructions, and usage and session attribution all understand the MSIX package too.
 
-**The browser helper follows the panel's IP lock.**
-
-- "IP lock → Gate scope" has a new "Browser also under the gate" switch (on by default): paired browsers turn protection on by themselves — no more toggling it in the browser.
-- The same IP-lock verdict as your apps: claude.ai opens while the exit is on the allowlist (switching between allowlisted IPs no longer blocks), and is blocked when the exit leaves the allowlist, can't be verified, or the panel isn't running; it recovers by itself when the exit is back on the allowlist.
-- Needs extension 0.2.1: after updating the panel, click reload on "QB Gate 浏览器助手" in Chrome's extensions page (or restart Chrome).
+**Overview and Usage no longer slow the whole computer down** (0.25.18): once session history grew to several GB it was re-read every minute; now only new data is read, and nothing refreshes while the panel sits in the tray.
 
 ## What it does
 

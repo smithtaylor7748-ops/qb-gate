@@ -48,6 +48,7 @@ pub mod endpoint;
 pub mod firewall;
 pub mod logging;
 pub mod operations;
+pub mod package_debug;
 pub mod panic_hook;
 pub mod process;
 pub mod progress;

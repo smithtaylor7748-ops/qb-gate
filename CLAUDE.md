@@ -1809,7 +1809,8 @@ Claude Code 和 Codex 留在本机的会话记录：列表（按来源筛、搜�
 
 - **找 MSIX 只走 `install::claude_msix`**（问包登记 + 读清单，包家族名、版本、别名都不写死）；启动（`launch::resolve` / `resolve_relay`）、软件页（`detect::claude_desktop`）都从它拿。别在别处再拼 `WindowsApps` 路径。
 - **起别名，不起包里的 exe**：经应用执行别名起的进程带包身份、继承面板的环境块与 Job；别名被关掉才退回 `app\Claude.exe`。
-- **MSIX 版锁不上**（`WindowsApps` 归 TrustedInstaller），所以看门狗多一问（`gate_ops::run_watchdog` 里的 `patrol`）：门没开、不在重整待命、没手动暂停，但桌面端开着 → 照样核 IP，核不过照门禁关停收，**不置重整待命**（门原来就关着，IP 回来也不替使用者开门）。核得过什么都不做。「开着吗」走 `killswitch::desktop_running`（ToolHelp 快照，不起 PowerShell —— 巡检间隔最短一秒）。
+- **MSIX 版加不了 ACL 执行锁**（`WindowsApps` 归 TrustedInstaller）。0.25.21 起「锁」= 启动拦截：`gate::msix_hook` 跟着 `lock_all` 给包登记「调试器」（`qb-gate.exe --msix-desktop-hook`，`qb_platform::package_debug` 包着 `IPackageDebugSettings`），跟着 `unlock_all` 撤掉；被叫起时是主程序就结束、弹框，**不看租约**（面板退出时租约故意留着）。只拦得住经系统激活的启动（开始菜单、任务栏、快捷方式、协议链接、开机自启），别名和直接起 `app\Claude.exe` 拦不住。⛔ **别给应用执行别名加 Deny**：拒绝「读」会把自己锁在外面（icacls 都改不回来），`icacls /deny` 还会改掉原来那条允许；真要动，先把原 DACL 存下来。
+- 拦不住的那几条路由看门狗补位：看门狗多一问（`gate_ops::run_watchdog` 里的 `patrol`）：门没开、不在重整待命、没手动暂停，但桌面端开着 → 照样核 IP，核不过照门禁关停收，**不置重整待命**（门原来就关着，IP 回来也不替使用者开门）。核得过什么都不做。「开着吗」走 `killswitch::desktop_running`（ToolHelp 快照，不起 PowerShell —— 巡检间隔最短一秒）。
 - 进程路径按 `\WindowsApps\Claude_…\` 认、不认盘符：包可以部署在别的盘，经别名起的进程报 `D:\WindowsApps\…`，开始菜单起的报 `C:\Program Files\WindowsApps\…`。
 - **不许用 IFEO（`Image File Execution Options` 的 `Debugger`）去「锁」MSIX 版**：要管理员、按映像名连带 Claude Code、是杀软盯的持久化手法（见「杀软会把这个面板当木马」）。
 - 调试时同样别在真机上点「启动 桌面端」去「验一下」：Claude 已经开着时只会把旧窗口拉到前面；关掉它再起，跑在桌面端里的开发对话就没了。

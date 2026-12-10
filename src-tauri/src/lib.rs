@@ -70,6 +70,18 @@ pub use app::AppState;
 // trait 不在作用域里就调不到。
 
 pub fn run() {
+    // MSIX 版桌面端的启动拦截（2026-12-10，`gate::msix_hook`）：门关着时系统把挂起的桌面端进程交给
+    // 这一趟，卸载前撤掉拦截也走这里。跟下面的卸载还原一样，这一趟不是面板：在日志、数据库、
+    // 单实例插件之前处理完就退出。
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(i) = args.iter().position(|a| a == gate::msix_hook::HOOK_ARG) {
+            std::process::exit(gate::msix_hook::on_activation(&args[i + 1..]));
+        }
+        if args.iter().any(|a| a == gate::msix_hook::UNHOOK_ARG) {
+            std::process::exit(gate::msix_hook::unhook_for_uninstall());
+        }
+    }
     // 卸载还原协议处理者必须在日志、数据库和单实例插件之前完成。
     if std::env::args().any(|a| a == qb_platform::url_protocol::RESTORE_ARG) {
         std::process::exit(
