@@ -62,8 +62,12 @@ pub fn unlock() -> Option<String> {
 
 /// 登记给系统的那条命令行：`"<面板>" --msix-desktop-hook`。
 ///
-/// 单测 / 示例程序（`target\…\deps\`、`examples\`）里不登记 —— 系统以后会把真实的桌面端启动交给它。
+/// 单测（[`crate::repository::in_test_binary`]，新旧两种目录布局都认）/ 示例程序（`examples\`）里不登记 ——
+/// 系统以后会把真实的桌面端启动交给它。
 fn debugger_command() -> Option<String> {
+    if crate::repository::in_test_binary() {
+        return None;
+    }
     let exe = std::env::current_exe().ok()?;
     let parent = exe
         .parent()?
@@ -222,5 +226,11 @@ mod tests {
             Some(r#""C:\Program Files\QB Gate\qb-gate.exe" --msix-desktop-hook"#)
         );
         assert_eq!(command_line(Path::new("C:\\a\"b\\qb-gate.exe")), None);
+    }
+
+    /// 单测进程（新旧两种目录布局）不许给包登记调试器 —— 登记了，系统会把真实的桌面端启动交给测试程序。
+    #[test]
+    fn tests_never_register_the_hook() {
+        assert!(debugger_command().is_none());
     }
 }

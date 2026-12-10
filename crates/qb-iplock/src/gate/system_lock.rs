@@ -173,8 +173,12 @@ fn elevate(mode: &str) -> Result<()> {
     }
 }
 
-/// 面板本体的路径。单测 / 示例程序（`target\…\deps\`、`examples\`）里是 `None` —— 它们不该提权动整机策略。
+/// 面板本体的路径。单测（[`crate::repository::in_test_binary`]，新旧两种目录布局都认）/ 示例程序
+/// （`examples\`）里是 `None` —— 它们不该提权动整机策略。
 fn panel_exe() -> Option<PathBuf> {
+    if crate::repository::in_test_binary() {
+        return None;
+    }
     let exe = std::env::current_exe().ok()?;
     let parent = exe
         .parent()?
@@ -213,7 +217,7 @@ mod tests {
 
     #[test]
     fn tests_never_elevate() {
-        // 单测进程在 target\…\deps\ 下：不许提权、不许动整机策略
+        // 单测进程（旧布局 target\…\deps\，Rust 1.100 起 target\…\build\<包>\<哈希>\out\）：不许提权、不许动整机策略
         assert!(panel_exe().is_none());
     }
 }

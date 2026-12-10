@@ -433,6 +433,14 @@ fn running_in_a_test_binary(exe: Option<&Path>) -> bool {
         && name(hash_dir.and_then(Path::parent).and_then(Path::parent)) == Some("build")
 }
 
+/// 当前进程是不是 cargo 编出来的测试程序（[`running_in_a_test_binary`]）。
+///
+/// 别处「单测里不许动真东西」的护栏也问它，不要再按父目录叫不叫 `deps` 自己认：2026-12-10 系统级执行锁
+/// 和 MSIX 启动拦截都是那么认的，Rust 1.100 的新布局下认不出来，CI 上 `tests_never_elevate` 当场红了。
+pub fn in_test_binary() -> bool {
+    running_in_a_test_binary(std::env::current_exe().ok().as_deref())
+}
+
 impl Repository {
     pub fn open() -> Result<Self> {
         Self::open_in(&crate::paths::state_dir())

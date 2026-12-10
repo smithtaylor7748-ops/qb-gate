@@ -8,6 +8,7 @@
 - **从 MSIX 版退回原来的装法也接得上账户**：包里的「当前」联结点跟着包没了、`%APPDATA%\Claude` 空着时，面板（启动时、起桌面端之前，桌面端没开着才做）在 `%APPDATA%\Claude` 建回联结点，指向上次记下的桌面端槽位目录（`ClaudeIpGate\desktop-slot.txt`，每次看到联结点就记），没记下就用面板当前槽位的桌面端资料；那个目录不在就不建。
 - 删掉「面板不提权」这条老规矩（使用者 2026-12-10：「只要能封锁，干啥都可以」）。
 - README「这一版的变化」改写成 0.25.22。
+- 「单测不许提权、不许登记启动拦截」的护栏改问 `repository::in_test_binary`（新旧两种测试程序目录布局都认）：原来按父目录叫不叫 `deps` 认，Rust 1.100 的新布局下认不出来，CI 上 `tests_never_elevate` 当场红；MSIX 启动拦截的同一处一并改，补了 `tests_never_register_the_hook`。
 
 检查（2026-12-10）：新增 `app_control` / `system_lock` / 反方向联结点单测；workspace `cargo test`、clippy `-D warnings`、`cargo fmt --check`、`npm test`、`types:check`、`release:check`、`format:check`。
 
