@@ -153,6 +153,28 @@ pub async fn settings_save(mut next: settings::Settings) -> Result<settings::Set
             ));
         }
     }
+    // 系统级执行锁（2026-12-10）：打开时门正关着就当场提权上锁（门开着就等下次关门）；
+    // 关掉时规则还在生效就当场撤 —— 不撤的话开关关了、Claude 却永远起不来。
+    if before.system_exec_lock != next.system_exec_lock {
+        if next.system_exec_lock {
+            let gate_closed = gate::collect_targets().iter().all(|t| t.locked);
+            let note = if gate_closed {
+                gate::system_lock::lock()
+            } else {
+                Some("门开着，下次关门时上锁".into())
+            };
+            audit::write(&format!(
+                "设置：打开系统级执行锁{}",
+                note.map(|n| format!("；{n}")).unwrap_or_default()
+            ));
+        } else {
+            let note = gate::system_lock::unlock();
+            audit::write(&format!(
+                "设置：关闭系统级执行锁{}",
+                note.map(|n| format!("；{n}")).unwrap_or_default()
+            ));
+        }
+    }
     // 反重力那个开关同一套处理（0.26.0）：纳回时门关着就顺手锁上，移出时把残留的 Deny 摘掉 ——
     // 不摘的话使用者移出了反重力仍然起不来，而面板显示一切正常。
     if before.antigravity_outside_gate != next.antigravity_outside_gate {

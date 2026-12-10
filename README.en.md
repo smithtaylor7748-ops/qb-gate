@@ -19,13 +19,16 @@ Official Claude, Codex and Antigravity accounts, your own API relay routes, the 
 
 The app interface is in Simplified Chinese.
 
-## What's new in 0.25.21
+## What's new in 0.25.22
 
-**Keeping up with the official Claude Desktop's new packaging (MSIX).** Since December 2026 the official Claude Desktop moves itself from its old installer to an MSIX package (installed under Windows' WindowsApps, no action on your part). Older panels then can't launch it or lock it, and on computers that let the desktop follow account switches it couldn't even save conversations. These releases cover it point by point:
+**System-level lock (turn it on under Settings → Program behavior).** While the gate is closed, Windows' built-in App Control refuses, in the kernel, every program signed by Anthropic: Claude Desktop (both installers, including the real program file that could never be locked before), the auto-start service running as SYSTEM that the MSIX package installs, and Claude Code. Start menu, terminal, double-click, or the service starting itself: nothing gets to run. It also stops that service from starting at boot. Each close and open of the gate needs one administrator approval; Windows 11 22H2 or later is required.
+
+**Keeping up with the official Claude Desktop's new packaging (MSIX).** Since December 2026 the official Claude Desktop moves itself from its old installer to an MSIX package (installed under Windows' WindowsApps; it only shows a notice with a single "Continue" button). These releases cover it point by point:
 
 - **Launches**: the panel finds the MSIX package in the system registry and opens it through its own launcher, checking the exit IP first as before. The old installer keeps working.
-- **Locked**: the MSIX program files belong to Windows and can't be locked the old way. While the gate is closed, opening Claude Desktop from the Start menu, taskbar, a desktop shortcut, a `claude://` link or sign-in startup is now stopped by the panel, which asks you to press "Launch" in the panel (the IP is checked first). Typing its command in a terminal is not intercepted; the watchdog still checks the IP at the patrol interval for that case.
-- **Conversations are saved**: the directory junction the panel uses to switch the desktop's account now lives in the desktop's own package folder. After updating, quit Claude Desktop and open it once from the panel and the junction is moved for you; no profile data is touched. Conversations that were not saved can be brought back with Help → Troubleshooting → Import Claude Code CLI Sessions in Claude Desktop.
+- **Locked**: without the system-level lock, opening Claude Desktop from the Start menu, taskbar, a shortcut, a `claude://` link or sign-in startup is stopped by the panel while the gate is closed; a terminal launch is caught by the watchdog at the patrol interval. With the system-level lock on, no path works.
+- **Conversations are saved**: the directory junction the panel uses to switch the desktop's account now lives in the desktop's own package folder; no profile data is touched. Conversations that were not saved can be brought back with Help → Troubleshooting → Import Claude Code CLI Sessions in Claude Desktop.
+- **Going back to the old installer works too** (0.25.22): after switching from the MSIX package back to the old installer, the panel reconnects the account folder by itself, so you don't have to sign in again.
 - Full uninstall, the Software page's location and move instructions, and usage and session attribution all understand the MSIX package too.
 
 **Overview and Usage no longer slow the whole computer down** (0.25.18): once session history grew to several GB it was re-read every minute; now only new data is read, and nothing refreshes while the panel sits in the tray.

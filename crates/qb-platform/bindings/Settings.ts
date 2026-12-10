@@ -68,6 +68,15 @@ antigravity_hub_quota: boolean,
  */
 gate_auto_rearm: boolean, 
 /**
+ * 系统级执行锁（2026-12-10）：门关着时用 Windows「应用控制」在内核里拒绝一切 Anthropic 签名的程序 ——
+ * 桌面端两种装法（含 Squirrel 版加不了 Deny 的 `app-<版本>\claude.exe`）、MSIX 版随包装的那个
+ * 开机自启、以 SYSTEM 运行的服务、Claude Code 原生 exe。开着时还把那个服务改成手动启动。
+ *
+ * **默认关**：要管理员（每次上锁 / 开门提权一次），动的是整机的代码完整性策略，得使用者自己打开。
+ * 实现在 `qb-iplock` 的 `gate::system_lock`，规则与系统调用在 `qb-platform` 的 `app_control`。
+ */
+system_exec_lock: boolean, 
+/**
  * IP 锁每轮检测结束后的等待秒数。默认 5，允许 1–30；CLI 与桌面端共用。
  * 只经 IP 锁面板的专用命令修改，保存后运行中的看门狗重新计算等待期限。
  * 上限为门禁判定缓存的 45 秒有效期留出探测时间；旧配置缺字段仍为 5 秒。

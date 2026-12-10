@@ -56,7 +56,7 @@
 **锁不上，怎么补**：`WindowsApps` 下的文件归 TrustedInstaller，面板改不了 ACL。原来的模型里执行锁守「下一次启动」、看门狗守「正在跑的」，而看门狗只在门开着（有租约）或重整待命时核 IP —— 门关着时桌面端起不来，用不着核。MSIX 版起得来，于是看门狗多一问：**门没开、不在重整待命、使用者没手动暂停，但桌面端开着** → 照样核一次 IP，判定走同一个 `watchdog::decide`、关停走同一个 `stop_managed(false)`。核得过什么都不做；核不过收掉，且**不置重整待命**（门原来就关着，IP 回来之后不替使用者开门、不发租约、不解执行锁）。Squirrel 的 `app-*` 直接双击原来也是同一个口子，一并补上。
 
 - 「开着吗」每一轮都问，巡检间隔使用者可设 1–30 秒，所以不起 PowerShell：ToolHelp 快照只挑 `claude.exe`，再 `QueryFullProcessImageNameW` 读路径，按 `inventory::is_desktop_process_path` 认（Squirrel 的 `AnthropicClaude\`、MSIX 的 `\WindowsApps\Claude_…\`，盘符不论 —— 本机包部署在 D 盘，经别名起的进程报 `D:\WindowsApps\…`）。调试版一轮约 15 ms。
-- 路径读不出的（以管理员身份跑的）不算：面板不提权、本来就收不掉，算进来只会每一轮收一次、每一轮记一条「没关掉」。快照本身拿不到才按「开着」核一次 IP。
+- 路径读不出的（以管理员身份跑的）不算：一键关闭不为这事提权、本来就收不掉，算进来只会每一轮收一次、每一轮记一条「没关掉」。快照本身拿不到才按「开着」核一次 IP。
 - 没选 IFEO（`Image File Execution Options\Claude.exe` 的 `Debugger` 把启动劫持到面板）：要写 HKLM、要管理员，按映像名生效还会连带 Claude Code 的 `claude.exe`，而且正是杀软盯的持久化手法 —— 这个面板已经被 Defender 当木马隔离过四次。
 
 ## 2026-12-04（0.25.18）：用量扫描改为进程内增量缓存 + 前端后台停表与防重叠
@@ -2314,7 +2314,7 @@ QuickJS 只在 `qb-script` 一个小 crate 里，那里不联网、不碰文件�
 
 `reg add …\CurrentVersion\Run` 这一行命令在杀软的行为规则里就是「持久化」的标准特征，而这个面板已经因为「行为像木马」被隔离过四次；
 正经程序登记开机自启都是直接调注册表 API（Tauri 的 autostart 插件、cc-switch 的 `auto-launch` 都是）。所以平台层多了一个 `registry` 模块，
-写只有 HKCU（面板不提权，HKLM 写了也是拒绝访问）。值名必须是 `QB Gate`：Tauri 的 NSIS 卸载程序本来就会删 `Run` 下名叫产品名的那一项
+写只有 HKCU（开机自启不为这事提权，HKLM 写了也是拒绝访问）。值名必须是 `QB Gate`：Tauri 的 NSIS 卸载程序本来就会删 `Run` 下名叫产品名的那一项
 （升级时不删），用它的名字就不用另写安装钩子；差一个字，卸掉面板之后开机还在起一个不存在的 exe —— `tests/bundle.rs` 对着配置文件钉着。
 状态不进 `settings.json`：任务管理器里「禁用」写的是 `StartupApproved`，两处存同一件事迟早一处说开一处说关。
 

@@ -81,6 +81,10 @@ pub fn run() {
         if args.iter().any(|a| a == gate::msix_hook::UNHOOK_ARG) {
             std::process::exit(gate::msix_hook::unhook_for_uninstall());
         }
+        // 系统级执行锁（2026-12-10，`gate::system_lock`）：面板提权跑的那一趟、卸载前撤规则都走这里。
+        if let Some(i) = args.iter().position(|a| a == gate::system_lock::ARG) {
+            std::process::exit(gate::system_lock::run_cli(&args[i + 1..]));
+        }
     }
     // 卸载还原协议处理者必须在日志、数据库和单实例插件之前完成。
     if std::env::args().any(|a| a == qb_platform::url_protocol::RESTORE_ARG) {

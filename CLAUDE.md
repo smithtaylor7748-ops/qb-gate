@@ -253,7 +253,7 @@ Claude 页曾仍调用全局 `stop_managed(true)`，2026-11-09 改为 `claudeOnl
 - **跟 Claude 没有任何关系的进程**：别人的 `node.exe` / `python.exe`、别家 Squirrel 应用的 `Update.exe`；
 - **范围外的**：宁可错杀不跨 `Scope` —— Claude 页照旧保留 GPT / Gemini / 反重力 / 共用酒馆，IP 锁关停照旧放过中转（子孙也一样，它们在中转会话的 Job 里）。
 
-不提权：以管理员身份跑的 Claude 面板关不掉，照实说原因，不弹 UAC（面板不提权，见 §16.8）。
+以管理员身份跑的 Claude 一键关闭收不掉，照实说原因，不为这事弹 UAC。
 
 ### IP 巡检间隔（2026-11-09，0.25.12 起）
 
@@ -1535,7 +1535,7 @@ Claude Code 和 Codex 留在本机的会话记录：列表（按来源筛、搜�
   体检那一项的 `checkup::is_watched_env` 也改成问它（Claude Code + 代理两类；`ANTHROPIC_` 从五个死名字变成按前缀认）。
   ⚠ `purge_ops::is_owned_env`（完全卸载）**故意不并进来**：卸载问的是「专门为这个软件设的」，`OPENAI_*` / `GEMINI_API_KEY`
   别的工具也在读，卸 Codex 时删它会误伤；清理问的是「会改变它去向的」，由使用者逐个勾。两件事两个口径，别合并。
-- ⛔ **只删 `owner_of` 认得的名字**：前端传来一个 `Path` 也删不掉（整次直接报错，什么都不动）。只删 HKCU；整机的（要管理员，面板不提权）
+- ⛔ **只删 `owner_of` 认得的名字**：前端传来一个 `Path` 也删不掉（整次直接报错，什么都不动）。只删 HKCU；整机的（要管理员）
   和只在面板进程里的（起面板的那个程序传进来的）只列出来、给步骤。**什么都不预先勾。**
 - ⛔ **先备份，备份写成功了才删**：面板数据目录 `env-backups\<编号>.json`，值用 DPAPI 封住、记着原来是不是 `REG_EXPAND_SZ`；
   先写 `.tmp` 再改名。还原按原来的类型写回；现在有一个**不一样的**同名变量就不盖，报出来（cc-switch 直接盖）。
@@ -1810,6 +1810,9 @@ Claude Code 和 Codex 留在本机的会话记录：列表（按来源筛、搜�
 - **找 MSIX 只走 `install::claude_msix`**（问包登记 + 读清单，包家族名、版本、别名都不写死）；启动（`launch::resolve` / `resolve_relay`）、软件页（`detect::claude_desktop`）都从它拿。别在别处再拼 `WindowsApps` 路径。
 - **起别名，不起包里的 exe**：经应用执行别名起的进程带包身份、继承面板的环境块与 Job；别名被关掉才退回 `app\Claude.exe`。
 - **MSIX 版加不了 ACL 执行锁**（`WindowsApps` 归 TrustedInstaller）。0.25.21 起「锁」= 启动拦截：`gate::msix_hook` 跟着 `lock_all` 给包登记「调试器」（`qb-gate.exe --msix-desktop-hook`，`qb_platform::package_debug` 包着 `IPackageDebugSettings`），跟着 `unlock_all` 撤掉；被叫起时是主程序就结束、弹框，**不看租约**（面板退出时租约故意留着）。只拦得住经系统激活的启动（开始菜单、任务栏、快捷方式、协议链接、开机自启），别名和直接起 `app\Claude.exe` 拦不住。⛔ **别给应用执行别名加 Deny**：拒绝「读」会把自己锁在外面（icacls 都改不回来），`icacls /deny` 还会改掉原来那条允许；真要动，先把原 DACL 存下来。
+- **系统级执行锁**（0.25.22，设置里的 `system_exec_lock`，默认关）：Windows「应用控制」在内核里拒绝 Anthropic 签名的程序，两种装法、MSIX 版带的 SYSTEM 服务 `CoworkVMService`、Claude Code 一起管。`gate::system_lock` 跟着 `lock_all` 提权跑 `qb-gate.exe --system-lock on`（`CiTool --update-policy` + 服务改手动 + 停服务），跟着 `unlock_all` 跑 `--system-lock off`（**不看开关**，残留的也撤）；卸载前 NSIS 钩子也撤。系统调用在 `qb_platform::app_control`，规则在 `crates/qb-platform/assets/app-control/`（只拒用户态，**驱动一条都不许加**；`Disabled:Script Enforcement` 不许去掉，不然 PowerShell 进受限模式、面板一半功能失灵）。单测不许提权、不许部署（`panel_exe` 在 `deps\` 下是 `None`）。
+- **提权**：2026-12-10 使用者删掉了「面板不提权」这条老规矩（原话「只要能封锁，干啥都可以」）。要管理员的事可以提权做，提权跑的那一趟要能单独验证结果（比如规则文件在不在），UAC 被拒要如实记。
+- **退回原来的装法**：`accounts::plan_restore` —— MSIX 版没了、`%APPDATA%\Claude` 空着时建回联结点，指向 `desktop-slot.txt` 记的槽位（`remember_desktop_target` 每次 `repair_desktop_link` 都记），没有就用当前槽位的桌面端资料，目录不在不建。
 - 拦不住的那几条路由看门狗补位：看门狗多一问（`gate_ops::run_watchdog` 里的 `patrol`）：门没开、不在重整待命、没手动暂停，但桌面端开着 → 照样核 IP，核不过照门禁关停收，**不置重整待命**（门原来就关着，IP 回来也不替使用者开门）。核得过什么都不做。「开着吗」走 `killswitch::desktop_running`（ToolHelp 快照，不起 PowerShell —— 巡检间隔最短一秒）。
 - 进程路径按 `\WindowsApps\Claude_…\` 认、不认盘符：包可以部署在别的盘，经别名起的进程报 `D:\WindowsApps\…`，开始菜单起的报 `C:\Program Files\WindowsApps\…`。
 - **不许用 IFEO（`Image File Execution Options` 的 `Debugger`）去「锁」MSIX 版**：要管理员、按映像名连带 Claude Code、是杀软盯的持久化手法（见「杀软会把这个面板当木马」）。

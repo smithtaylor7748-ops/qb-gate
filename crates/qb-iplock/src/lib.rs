@@ -32,6 +32,7 @@ pub use qb_foundation::{audit, error, paths};
 pub use qb_install::install;
 #[cfg(windows)]
 pub use qb_platform::acl;
+pub use qb_platform::app_control;
 pub use qb_platform::package_debug;
 pub use qb_platform::{config_io, operations, repository, settings};
 pub use qb_probe::probe;

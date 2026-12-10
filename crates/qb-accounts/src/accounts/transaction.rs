@@ -317,12 +317,22 @@ fn migration_note(d: &DesktopPlan) -> String {
         )
     }
 }
-/// MSIX 版：只把旧布局挪进包里、指向不变（`mod.rs` 的 `repair_desktop_link`）。
+/// MSIX 版：只把旧布局挪进包里、指向不变；退回旧装法后在 `%APPDATA%\Claude` 建回去（`mod.rs` 的 `repair_desktop_link`）。
 pub(super) fn repair(r: &AccountRoots) -> Result<Option<String>> {
-    let Some(d) = plan_migration(r) else {
+    let (d, note) = if let Some(d) = plan_migration(r) {
+        let note = migration_note(&d);
+        (d, note)
+    } else if let Some(d) = plan_restore(r) {
+        // 反方向（2026-12-10）：MSIX 版没了、`%APPDATA%\Claude` 空着 —— 建回去，指向原来的槽位。
+        let note = format!(
+            "桌面端已不是 MSIX 版：在 {} 建回资料联结点，指向 {}（不建的话旧装法的桌面端会当成新装、要重新登录）",
+            d.link.display(),
+            d.target.display()
+        );
+        (d, note)
+    } else {
         return Ok(None);
     };
-    let note = migration_note(&d);
     let mut journal = Journal {
         status: "prepared".into(),
         steps: desktop_steps(d)?,

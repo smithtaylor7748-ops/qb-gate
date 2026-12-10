@@ -5,6 +5,9 @@
     ; The MSIX Claude Desktop launch interception points at this executable.
     ; Remove it before deleting the executable, or Claude Desktop can no longer start from the Start menu.
     ExecWait '"$INSTDIR\qb-gate.exe" --msix-desktop-unhook'
+    ; The system-level lock is a Windows App Control policy that blocks Anthropic-signed programs.
+    ; Remove it before uninstalling, or Claude can never start again (it asks for administrator rights).
+    ExecWait '"$INSTDIR\qb-gate.exe" --system-lock off'
     ; Inspect names so an empty or wrong-type backup still reaches Rust validation.
     StrCpy $2 0
     StrCpy $3 0

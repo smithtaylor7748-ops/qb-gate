@@ -148,6 +148,11 @@ function General() {
             "通过门禁检查后恢复放行，不自动重新启动已停止的会话。",
           ],
           [
+            "system_exec_lock",
+            "系统级执行锁",
+            "门关着时 Anthropic 签名的程序全部起不来，含桌面端的系统服务；每次关门、开门要管理员授权。",
+          ],
+          [
             "disable_telemetry",
             "关闭 Claude Code 的非必要遥测",
             "只影响之后启动的 Claude Code 会话。",

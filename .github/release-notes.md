@@ -1,12 +1,12 @@
-<!-- release-notes: 0.25.21 -->
+<!-- release-notes: 0.25.22 -->
 <!-- zh -->
 
-MSIX 版 Claude 桌面端也锁得住了：官方新装法的程序文件归系统管，不能像原来那样加锁，门关着时从开始菜单照样打得开。现在门关着时，从开始菜单、任务栏、桌面快捷方式、claude:// 链接或开机自启打开桌面端，会被面板拦下并提示你在面板里点「启动」（会先核对出口 IP）；门开着时一切照常。从终端直接敲命令打开的拦不住，仍由看门狗按巡检间隔核 IP 兜底。不需要管理员权限，卸载 QB Gate 时会自动撤掉。
+新增「系统级执行锁」（设置 → 程序行为）：门关着时用 Windows 自带的应用控制在系统内核里拒绝一切 Anthropic 签名的程序 —— Claude 桌面端（新旧两种装法）、MSIX 版随包装的那个开机自启的系统服务、Claude Code，从哪儿打开都起不来；同时把那个服务改成不再开机自启。每次关门、开门需要一次管理员授权，要 Windows 11 22H2 及以上。默认关。
 
-如果你是从 0.25.19 之前升上来的：上一版修好了 MSIX 版桌面端「对话存不下」的问题，装好后关掉 Claude 桌面端、从面板打开一次即可生效。
+从 MSIX 版桌面端换回原来的装法后，面板现在会自动把账户目录接回去，不用重新登录。
 
 <!-- en -->
 
-Claude Desktop's MSIX package can now be locked too. Its program files belong to Windows and can't be locked the old way, so it could be opened from the Start menu while the gate was closed. Now, while the gate is closed, opening Claude Desktop from the Start menu, taskbar, a desktop shortcut, a claude:// link or sign-in startup is stopped by the panel, which asks you to press "Launch" in the panel (the exit IP is checked first); with the gate open everything works as usual. Typing its command in a terminal is not intercepted; the watchdog still checks the IP at the patrol interval for that case. No administrator rights are needed, and uninstalling QB Gate removes the interception.
+New "system-level lock" (Settings → Program behavior): while the gate is closed, Windows' built-in App Control refuses every Anthropic-signed program in the kernel — Claude Desktop (both installers), the auto-start SYSTEM service that comes with the MSIX package, and Claude Code — whichever way they are opened; it also stops that service from starting at boot. Each close and open of the gate needs one administrator approval; Windows 11 22H2 or later is required. Off by default.
 
-Coming from a version before 0.25.20: the previous release fixed Claude Desktop (MSIX) failing to save conversations — quit Claude Desktop and open it once from the panel after updating.
+After switching Claude Desktop from the MSIX package back to the old installer, the panel now reconnects the account folder by itself, so you don't have to sign in again.

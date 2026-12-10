@@ -41,6 +41,7 @@ pub use qb_foundation::{audit, error, paths, sink};
 
 #[cfg(windows)]
 pub mod acl;
+pub mod app_control;
 pub mod autostart;
 pub mod config_io;
 pub mod credentials;

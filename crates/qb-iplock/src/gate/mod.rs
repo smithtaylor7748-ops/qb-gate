@@ -28,6 +28,7 @@ pub mod hook;
 pub mod judge;
 pub mod lease;
 pub mod msix_hook;
+pub mod system_lock;
 pub mod targets;
 pub mod watchdog;
 
@@ -131,6 +132,11 @@ pub fn lock_all() -> Result<usize> {
         if let Some(note) = msix_hook::lock() {
             crate::audit::write(&note);
         }
+        // 系统级执行锁（设置里打开才有）：内核里拒绝 Anthropic 签名的程序，要提权。
+        // 没上成同样只记一笔 —— 上面的文件级锁和看门狗照旧在。
+        if let Some(note) = system_lock::lock() {
+            crate::audit::write(&note);
+        }
         if !failed.is_empty() {
             return Err(GateError::Other(format!(
                 "已上锁 {n} 个文件，{} 个文件失败：{}",
@@ -166,6 +172,10 @@ pub fn unlock_all() -> Result<usize> {
         // 门开了：撤掉 MSIX 版桌面端的启动拦截（撤不掉只记一笔 —— 面板自己经别名起它，不受影响）。
         if let Some(e) = msix_hook::unlock() {
             crate::audit::write(&e);
+        }
+        // 系统级执行锁在生效就撤（不看开关：关掉开关之后留下的也得撤）。
+        if let Some(note) = system_lock::unlock() {
+            crate::audit::write(&note);
         }
         if !errors.is_empty() {
             return Err(GateError::Other(format!(

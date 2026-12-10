@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.25.22 — 2026-12-10
+
+- **系统级执行锁**（设置 → 程序行为，默认关）：门关着时用 Windows「应用控制」（App Control for Business）在内核里拒绝一切 Anthropic 签名的程序。规则 = Windows 自带的 `AllowAll` 示例策略 + 一条用户态拒绝（根证书 DigiCert Trusted Root G4、发布者 Anthropic, PBC），驱动一个不碰，关闭脚本强制（PowerShell 不进受限模式）。规则原文与二进制在 `crates/qb-platform/assets/app-control/`，重编用 `scripts/app-control/build-policy.ps1`。
+  - 上锁（`lock_all`）：开关开着、白名单不空、有 `CiTool.exe` 时，面板提权跑一趟 `qb-gate.exe --system-lock on`：`CiTool --update-policy` 部署规则、把 MSIX 版带的 `CoworkVMService` 从开机自启改成手动、停掉它。开门（`unlock_all`）：规则在生效就提权跑 `--system-lock off` 撤掉（不看开关）。卸载 QB Gate 前也撤。UAC 被拒只记日志，文件级锁、MSIX 启动拦截、看门狗照旧。
+  - 本机实测（Windows 11、MSIX 版 18.57950.2）：部署、撤掉都免重启当场生效；生效时 `claude.exe --version` 被拒（「An Application Control policy has blocked this file」），services.exe 起那个服务被拒（`StartService FAILED 4551`）；撤掉后两者恢复。
+- **从 MSIX 版退回原来的装法也接得上账户**：包里的「当前」联结点跟着包没了、`%APPDATA%\Claude` 空着时，面板（启动时、起桌面端之前，桌面端没开着才做）在 `%APPDATA%\Claude` 建回联结点，指向上次记下的桌面端槽位目录（`ClaudeIpGate\desktop-slot.txt`，每次看到联结点就记），没记下就用面板当前槽位的桌面端资料；那个目录不在就不建。
+- 删掉「面板不提权」这条老规矩（使用者 2026-12-10：「只要能封锁，干啥都可以」）。
+- README「这一版的变化」改写成 0.25.22。
+
+检查（2026-12-10）：新增 `app_control` / `system_lock` / 反方向联结点单测；workspace `cargo test`、clippy `-D warnings`、`cargo fmt --check`、`npm test`、`types:check`、`release:check`、`format:check`。
+
 ## 0.25.21 — 2026-12-10
 
 - **MSIX 版桌面端的「执行锁」：门关着时拦下经系统激活的启动**（2026-12-10）。MSIX 版的程序在 `WindowsApps` 下、归 TrustedInstaller，加不了原来那条 Deny，从开始菜单照样打得开（0.25.19 只能靠看门狗巡检事后收）。现在用 Windows 给打包应用留的激活拦截（包调试设置 `IPackageDebugSettings`，不要管理员）：

@@ -895,6 +895,7 @@ const settings: Settings = {
   browser_outside_gate: false,
   antigravity_hub_quota: true,
   gate_auto_rearm: true,
+  system_exec_lock: false,
   gate_check_interval_secs: 5,
   managed_apps_dir: null,
   country_allowlist: ["US"],
