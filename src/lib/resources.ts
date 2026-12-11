@@ -28,6 +28,10 @@ export const R = {
   hook: res(() => api.hookStatus()),
 
   software: res(() => api.detectSoftware()),
+  /** 旧装法 Claude 桌面端有没有新版（0.25.23）。后端一天内用上次查的结果，不是旧装法时不联网。 */
+  desktopUpdate: res(() => api.desktopUpdateCheck(false), {
+    staleMs: 3_600_000,
+  }),
   /** 其他六个命令行工具装在哪、什么版本（阶段 7 · X3）。只读文件，不起程序、不联网 —— 打开软件页读一次。 */
   cliTools: res(() => api.cliToolsStatus()),
   /**
@@ -208,6 +212,7 @@ export const AFTER = {
     "externals",
     "versions",
     "codexVersions",
+    "desktopUpdate",
   ] as const,
   /**
    * 重装或清空浏览器：软件清单变了，痕迹也该重扫。

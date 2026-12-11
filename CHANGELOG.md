@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.25.23 — 2026-12-10
+
+- **旧装法桌面端的 `app-<版本>\claude.exe` 也锁上**（`gate::desktop_runtime`）：以前它永远不锁（桌面端开着时加 Deny，开新窗口就崩），门关着时直接双击它、或者 `Update.exe --processStart claude.exe` 都能绕开启动门禁，只靠看门狗收。现在：
+  - `lock_all` 里桌面端没开着才锁每一个 `app-*`（快照拿不到、有读不出路径的 `claude.exe` 都按开着算）；开着就这一次先不锁，日志写明；
+  - 看门狗每一轮在「存根锁着（门关着）、桌面端没开着、还有没锁的」时补锁，拿着 `operations::exclusive()`，免得跟开门起桌面端撞上；
+  - `unlock_all` 一律解；中转起桌面端（不归 IP 锁）之前单独解那一份；
+  - 每次按位置表重新扫（`inventory::desktop_runtime_exes`），Squirrel 更新新建的 `app-<新版本>` 下一次上锁就锁上；
+  - `Update.exe` 不锁：它是更新程序本身。替身实测（复制的 `Update.exe` + 换成 `cmd.exe` 的 `app-*\claude.exe`）：加 Deny 之后直接起报「拒绝访问」，`Update.exe --processStart` 在 Squirrel 日志里是 `Process.Start` 的异常、什么都没起来，摘掉后两条都恢复；
+  - IP 锁弹窗多一类「桌面端程序」（`TargetKind::DesktopRuntime`）；硬约束 2 改写成「桌面端开着时不许加」。
+- **旧装法桌面端的升级由面板接管**（`install::desktop_update` + `usecase::desktop_update_ops`）：设了 `disableAutoUpdates=1` 之后它不再自己升级。
+  - 查：GitHub API 列 `microsoft/winget-pkgs` 的 `manifests/a/Anthropic/Claude` 版本目录取最大，读 `installer.yaml` 里本机架构（读装着的 `claude.exe` 的 PE 头）、`InstallerType: exe` 的那一条（下载地址只认 https 的 `claude.ai` / `anthropic.com`）。界面启动 6 秒后问一次、之后每天一次，后端 20 小时内用上次的结果；不是旧装法时不联网。查不成（连不上 GitHub、限流、清单读不懂）写在 `error` 里如实显示，不当成「没有新版」。
+  - 软件页桌面端卡片：有新版显示「新版 x.y.z」和「更新」按钮（点了就装，不另弹确认框）；有新版时弹一条小提示，同一版只提一次。
+  - 装：下载到 `<数据目录>\installers-cache\claude-desktop\` → 核 SHA-256（清单里那个）→ 核 Authenticode（`Valid`、主体含 Anthropic）→ 系统级执行锁生效就停 → 跟中转启动同一套关桌面端（关不干净就停）→ 维护窗口里跑 `--silent`、只等安装包自己退出 → 照门禁重锁，原来有租约就还回去 → 核对 `app-<版本>` 变成了新版。
+- 本机实测：winget 清单当前最新 18.57950.2（x64 exe 的 SHA-256 跟 12-10 退回用的官方安装包一致），本机也是 18.57950.2，判「没有新版」；本机 `app-18.57950.2\claude.exe` 的 PE 头是 x64。
+
 ## 0.25.22 — 2026-12-10
 
 - **系统级执行锁**（设置 → 程序行为，默认关）：门关着时用 Windows「应用控制」（App Control for Business）在内核里拒绝一切 Anthropic 签名的程序。规则 = Windows 自带的 `AllowAll` 示例策略 + 一条用户态拒绝（根证书 DigiCert Trusted Root G4、发布者 Anthropic, PBC），驱动一个不碰，关闭脚本强制（PowerShell 不进受限模式）。规则原文与二进制在 `crates/qb-platform/assets/app-control/`，重编用 `scripts/app-control/build-policy.ps1`。

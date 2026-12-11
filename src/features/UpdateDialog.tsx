@@ -4,7 +4,7 @@ import { api, type UpdateStatus } from "../lib/api";
 import { parseNotes, type NoteBlock } from "../lib/releaseNotes";
 import { setSession, useSession } from "../lib/store";
 import { endTask, resetTask, useTask } from "../lib/tasks";
-import { Button, ExternalLink, Modal, ProgressBar } from "../ui";
+import { Button, ExternalLink, Modal, ProgressBar, useToast } from "../ui";
 
 /**
  * 「发现新版本」弹窗 + 启动时那一次检查（0.25.3，使用者要的：打开软件时弹窗提醒、一键更新）。
@@ -85,6 +85,33 @@ export default function UpdateDialog() {
   const task = useTask("self-update");
   const [busy, setBusy] = useState<"install" | "skip" | null>(null);
   const [error, setError] = useState<string>();
+  const toast = useToast();
+
+  // 旧装法 Claude 桌面端有新版（0.25.23）：启动时问一次、之后每天一次，同一版只提示一次。
+  // 后端一天内用上次查的结果，不是旧装法时不联网；查不成只在软件页那一行显示。
+  useEffect(() => {
+    const ask = () =>
+      void api
+        .desktopUpdateCheck(false)
+        .then((s) => {
+          if (!s.applicable || !s.available || !s.latest) return;
+          const key = `qb.desktopUpdateToast.${s.latest}`;
+          try {
+            if (localStorage.getItem(key)) return;
+            localStorage.setItem(key, "1");
+          } catch {
+            // 浏览器存储用不了：照样提示
+          }
+          toast.info(`Claude 桌面端有新版 ${s.latest}（软件页）`);
+        })
+        .catch(() => undefined);
+    const first = window.setTimeout(ask, 6000);
+    const daily = window.setInterval(ask, 24 * 3600 * 1000);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(daily);
+    };
+  }, [toast]);
 
   useEffect(() => {
     if (startupChecked) return;

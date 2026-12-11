@@ -160,6 +160,7 @@ import type { Trace } from "./generated/Trace";
 import type { TraceReport } from "./generated/TraceReport";
 import type { UpdateInfo } from "./generated/UpdateInfo";
 import type { UpdateStatus } from "./generated/UpdateStatus";
+import type { DesktopUpdateStatus } from "./generated/DesktopUpdateStatus";
 import type { UpgradeAction } from "./generated/UpgradeAction";
 import type { UpgradePlan } from "./generated/UpgradePlan";
 import type { UsageSource } from "./generated/UsageSource";
@@ -621,6 +622,11 @@ export const api = {
   updateSkip: (version: string | null) =>
     call<UpdateStatus>("update_skip", { version }),
   updateInstall: () => call<void>("update_install"),
+  // 旧装法 Claude 桌面端的升级（0.25.23）。`force = false` 时一天内用上次查的结果；不是旧装法时不联网。
+  desktopUpdateCheck: (force = false) =>
+    call<DesktopUpdateStatus>("claude_desktop_update_check", { force }),
+  // 下载 → 核 SHA-256 与签名 → 关桌面端 → 静默安装 → 照门禁重锁。进度走 `install` 任务。
+  desktopUpdateRun: () => call<string>("claude_desktop_update_run"),
 
   // 一键关闭
   officialSwitchPreview: () => call<KillReport>("official_switch_preview"),

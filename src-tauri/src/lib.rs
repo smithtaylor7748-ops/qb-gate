@@ -409,6 +409,8 @@ pub fn run() {
             commands::install::update_status,
             // 应用自己的更新（0.25.3）。`update_install` 会让面板退出 —— 只能从更新弹窗点出来。
             commands::install::update_check,
+            commands::install::claude_desktop_update_check,
+            commands::install::claude_desktop_update_run,
             commands::install::update_skip,
             commands::install::update_install,
             commands::gate::killswitch_preview,

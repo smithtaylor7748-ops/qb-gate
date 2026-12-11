@@ -3109,7 +3109,7 @@ dependencies = [
 
 [[package]]
 name = "qb-accounts"
-version = "0.25.22"
+version = "0.25.23"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3128,7 +3128,7 @@ dependencies = [
 
 [[package]]
 name = "qb-app"
-version = "0.25.22"
+version = "0.25.23"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
@@ -3169,7 +3169,7 @@ dependencies = [
 
 [[package]]
 name = "qb-contract"
-version = "0.25.22"
+version = "0.25.23"
 dependencies = [
  "serde",
  "serde_json",
@@ -3178,7 +3178,7 @@ dependencies = [
 
 [[package]]
 name = "qb-extensions"
-version = "0.25.22"
+version = "0.25.23"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3210,7 +3210,7 @@ dependencies = [
 
 [[package]]
 name = "qb-foundation"
-version = "0.25.22"
+version = "0.25.23"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
@@ -3225,7 +3225,7 @@ dependencies = [
 
 [[package]]
 name = "qb-gate"
-version = "0.25.22"
+version = "0.25.23"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
@@ -3270,7 +3270,7 @@ dependencies = [
 
 [[package]]
 name = "qb-install"
-version = "0.25.22"
+version = "0.25.23"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
@@ -3281,6 +3281,7 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
  "sha2 0.10.9",
  "tokio",
  "ts-rs",
@@ -3289,7 +3290,7 @@ dependencies = [
 
 [[package]]
 name = "qb-iplock"
-version = "0.25.22"
+version = "0.25.23"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
@@ -3310,7 +3311,7 @@ dependencies = [
 
 [[package]]
 name = "qb-launch"
-version = "0.25.22"
+version = "0.25.23"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
@@ -3328,7 +3329,7 @@ dependencies = [
 
 [[package]]
 name = "qb-platform"
-version = "0.25.22"
+version = "0.25.23"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
@@ -3351,7 +3352,7 @@ dependencies = [
 
 [[package]]
 name = "qb-probe"
-version = "0.25.22"
+version = "0.25.23"
 dependencies = [
  "chrono",
  "qb-foundation",
@@ -3366,7 +3367,7 @@ dependencies = [
 
 [[package]]
 name = "qb-proxy"
-version = "0.25.22"
+version = "0.25.23"
 dependencies = [
  "async-stream",
  "base64 0.22.1",
@@ -3387,7 +3388,7 @@ dependencies = [
 
 [[package]]
 name = "qb-relay"
-version = "0.25.22"
+version = "0.25.23"
 dependencies = [
  "json-five",
  "json5",
@@ -3404,7 +3405,7 @@ dependencies = [
 
 [[package]]
 name = "qb-script"
-version = "0.25.22"
+version = "0.25.23"
 dependencies = [
  "rquickjs",
  "serde",
@@ -3413,7 +3414,7 @@ dependencies = [
 
 [[package]]
 name = "qb-station"
-version = "0.25.22"
+version = "0.25.23"
 dependencies = [
  "chrono",
  "qb-contract",
@@ -3425,7 +3426,7 @@ dependencies = [
 
 [[package]]
 name = "qb-sysenv"
-version = "0.25.22"
+version = "0.25.23"
 dependencies = [
  "chrono",
  "dirs 5.0.1",

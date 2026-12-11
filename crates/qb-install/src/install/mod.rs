@@ -5,6 +5,8 @@ pub mod claude_msix;
 /// 其余六个命令行工具（中转站重构阶段 7 · X3）。
 pub mod cli_tools;
 pub mod cli_tools_version;
+/// 旧装法（Squirrel）Claude 桌面端的升级由面板接管（0.25.23）。
+pub mod desktop_update;
 pub mod detect;
 pub mod inventory;
 pub mod managed;

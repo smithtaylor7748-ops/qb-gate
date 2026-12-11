@@ -479,6 +479,33 @@ pub async fn update_check(manual: bool) -> update::UpdateStatus {
     update::check(manual).await
 }
 
+// ------------------------------------------ 旧装法 Claude 桌面端的升级（0.25.23）
+
+/// 旧装法（Squirrel）Claude 桌面端有没有新版。`force = false` 时一天内用上次查的结果（面板启动时一次、
+/// 之后每天一次）；不是旧装法时不联网。查不成写在 `error` 里，不当成「没有新版」。
+#[tauri::command]
+pub async fn claude_desktop_update_check(force: bool) -> install::desktop_update::Status {
+    install::desktop_update::status(force).await
+}
+
+/// 升级旧装法的 Claude 桌面端：下载 → 核 SHA-256 与签名 → 关桌面端 → `--silent` 安装 → 照门禁重锁。
+/// 只由使用者在软件页点「更新」触发。进度走 `install` 那条任务（软件页的桌面端卡片上显示）。
+#[tauri::command]
+pub async fn claude_desktop_update_run(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<String> {
+    let _guard = operations::exclusive().await?;
+    let rep = Reporter::new(
+        app,
+        events::TASK_INSTALL,
+        usecase::desktop_update_ops::TOTAL,
+    );
+    usecase::desktop_update_ops::run(&state.gate, &rep)
+        .await
+        .inspect_err(|e| rep.fail(&e.to_string()))
+}
+
 /// 「跳过这个版本」。`None` = 取消跳过。
 #[tauri::command]
 pub async fn update_skip(version: Option<String>) -> Result<update::UpdateStatus> {

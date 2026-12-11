@@ -19,9 +19,13 @@ Official Claude, Codex and Antigravity accounts, your own API relay routes, the 
 
 The app interface is in Simplified Chinese.
 
-## What's new in 0.25.22
+## What's new in 0.25.23
 
-**System-level lock (turn it on under Settings → Program behavior).** While the gate is closed, Windows' built-in App Control refuses, in the kernel, every program signed by Anthropic: Claude Desktop (both installers, including the real program file that could never be locked before), the auto-start service running as SYSTEM that the MSIX package installs, and Claude Code. Start menu, terminal, double-click, or the service starting itself: nothing gets to run. It also stops that service from starting at boot. Each close and open of the gate needs one administrator approval; Windows 11 22H2 or later is required.
+**Old-installer Claude Desktop: the whole program is locked while the gate is closed.** Only the launcher used to be lockable: locking the real program file `app-<version>\claude.exe` crashed Claude Desktop the moment it opened a new window, so it was left to the watchdog. Now it is locked whenever Claude Desktop is not running (left alone while it runs, locked again once it closes), so double-clicking it or starting it through `Update.exe` no longer works while the gate is closed. No administrator rights needed.
+
+**Old-installer Claude Desktop: the panel handles upgrades.** Once its auto-update is turned off (so it is not switched to the MSIX package), the panel checks the official versions published on winget at startup and then daily. When there is a new one, the Software page shows an "Update" button: it downloads the official installer, checks its hash and Anthropic signature, closes Claude Desktop, installs silently, and re-locks according to the gate. A failed check is reported as such.
+
+**System-level lock (0.25.22; turn it on under Settings → Program behavior).** While the gate is closed, Windows' built-in App Control refuses, in the kernel, every program signed by Anthropic: Claude Desktop (both installers, including the real program file that could never be locked before), the auto-start service running as SYSTEM that the MSIX package installs, and Claude Code. Start menu, terminal, double-click, or the service starting itself: nothing gets to run. It also stops that service from starting at boot. Each close and open of the gate needs one administrator approval; Windows 11 22H2 or later is required.
 
 **Keeping up with the official Claude Desktop's new packaging (MSIX).** Since December 2026 the official Claude Desktop moves itself from its old installer to an MSIX package (installed under Windows' WindowsApps; it only shows a notice with a single "Continue" button). These releases cover it point by point:
 

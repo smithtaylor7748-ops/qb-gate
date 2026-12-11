@@ -142,6 +142,7 @@ export default function Environment() {
   const navigate = useNavigate();
 
   const sw = useResource("software", R.software);
+  const desktopUpdate = useResource("desktopUpdate", R.desktopUpdate);
   const managed = useResource("managed", R.managed);
   const install = useResource("install", R.install);
   // ⛔ 渠道要在 `useResource` 之前拿到：升级计划是**按渠道**查的。
@@ -318,6 +319,25 @@ export default function Environment() {
       } else {
         toast.error(r.detail);
       }
+      invalidate(...AFTER.install);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      endTask("install", msg);
+      toast.error(msg);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  /** 旧装法 Claude 桌面端的升级（0.25.23）：点了就装，进度在桌面端卡片的任务块里。 */
+  async function runDesktopUpdate() {
+    setBusy("claude-desktop");
+    setInstallOwner("claude-desktop");
+    resetTask("install");
+    try {
+      const msg = await api.desktopUpdateRun();
+      endTask("install");
+      toast.ok(msg);
       invalidate(...AFTER.install);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -1019,10 +1039,25 @@ export default function Environment() {
         version={
           <>
             <SwVersion>{versionLine(sw.data?.claudeDesktop)}</SwVersion>
-            <p className="notice mt-1">
-              面板接管不了它的目录，所以没有升级按钮，也没有版本库 ——
-              升级由它自己做。
-            </p>
+            {desktopUpdate.data?.applicable &&
+              (desktopUpdate.data.available ? (
+                <p className="notice mt-1">
+                  新版 {desktopUpdate.data.latest}{" "}
+                  <Button
+                    size="sm"
+                    icon={<Download size={13} />}
+                    loading={busy === "claude-desktop"}
+                    disabled={!!busy}
+                    onClick={() => void runDesktopUpdate()}
+                  >
+                    更新
+                  </Button>
+                </p>
+              ) : desktopUpdate.data.error ? (
+                <p className="notice mt-1">
+                  查新版失败：{desktopUpdate.data.error}
+                </p>
+              ) : null)}
           </>
         }
         gate={
@@ -1030,9 +1065,9 @@ export default function Environment() {
             kind="always"
             reason={
               <>
-                存根会上锁。<strong>本体 app-&lt;版本&gt; 加不了锁</strong>
-                （加了开新窗口就崩），那一档靠看门狗兜：查不到合格出口就关掉它。
-                这是设计使然的已知缺口。
+                存根和本体 app-&lt;版本&gt; 都会上锁。
+                <strong>本体只在桌面端关着时锁</strong>
+                （开着时一锁开新窗口就崩），开着的那段靠看门狗兜：查不到合格出口就关掉它。
               </>
             }
           />

@@ -1,12 +1,12 @@
-<!-- release-notes: 0.25.22 -->
+<!-- release-notes: 0.25.23 -->
 <!-- zh -->
 
-新增「系统级执行锁」（设置 → 程序行为）：门关着时用 Windows 自带的应用控制在系统内核里拒绝一切 Anthropic 签名的程序 —— Claude 桌面端（新旧两种装法）、MSIX 版随包装的那个开机自启的系统服务、Claude Code，从哪儿打开都起不来；同时把那个服务改成不再开机自启。每次关门、开门需要一次管理员授权，要 Windows 11 22H2 及以上。默认关。
+原来装法的 Claude 桌面端：门关着时，真正的程序文件（`app-<版本>\claude.exe`）也锁上了 —— 桌面端关着时上锁，开着时不动它、关了自动补上。直接双击它、或者绕过启动器起它，都起不来。不用管理员。
 
-从 MSIX 版桌面端换回原来的装法后，面板现在会自动把账户目录接回去，不用重新登录。
+原来装法的桌面端升级改由面板来做：每天查一次官方在 winget 上公开的新版，有新版时「软件」页会出现「更新」按钮，点了就下载官方安装包、核对校验值和 Anthropic 签名、关掉桌面端、静默装好，再按门禁重新上锁。
 
 <!-- en -->
 
-New "system-level lock" (Settings → Program behavior): while the gate is closed, Windows' built-in App Control refuses every Anthropic-signed program in the kernel — Claude Desktop (both installers), the auto-start SYSTEM service that comes with the MSIX package, and Claude Code — whichever way they are opened; it also stops that service from starting at boot. Each close and open of the gate needs one administrator approval; Windows 11 22H2 or later is required. Off by default.
+Old-installer Claude Desktop: while the gate is closed, the real program file (`app-<version>\claude.exe`) is locked too. It is locked while Claude Desktop is closed, left alone while it runs, and locked again once it closes, so double-clicking it or starting it around the launcher no longer works. No administrator rights needed.
 
-After switching Claude Desktop from the MSIX package back to the old installer, the panel now reconnects the account folder by itself, so you don't have to sign in again.
+The panel now handles upgrades of the old-installer Claude Desktop: it checks the official versions on winget once a day, and when there is a new one the Software page shows an "Update" button that downloads the official installer, checks its hash and Anthropic signature, closes Claude Desktop, installs silently, and re-locks according to the gate.

@@ -5286,6 +5286,17 @@ const FIXTURES: Record<string, (args?: Record<string, unknown>) => unknown> = {
   },
   upgrade_plan: () => upgrade,
   update_status: () => update,
+  // 旧装法 Claude 桌面端的升级（0.25.23）：示例里是最新版，不出提示。
+  claude_desktop_update_check: () => ({
+    applicable: true,
+    local: "18.57950.2",
+    latest: "18.57950.2",
+    available: false,
+    arch: "x64",
+    error: null,
+    checked_at: new Date().toISOString(),
+  }),
+  claude_desktop_update_run: () => "已经是最新版 18.57950.2",
   update_check: (args) => {
     if (args?.manual)
       update = {

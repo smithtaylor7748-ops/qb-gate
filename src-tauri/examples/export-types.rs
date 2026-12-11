@@ -176,6 +176,8 @@ fn main() {
         qb_gate_lib::snapshot::SnapshotEntry::export_all_to(&root)?;
         qb_gate_lib::snapshot::Manifest::export_all_to(&root)?;
         qb_gate_lib::update::UpdateStatus::export_all_to(&root)?;
+        // 旧装法 Claude 桌面端的升级（0.25.23）。
+        qb_install::install::desktop_update::Status::export_all_to(&root)?;
         qb_gate_lib::commands::accounts::SwitchReport::export_all_to(&root)?;
         qb_gate_lib::commands::install::MigrateReport::export_all_to(&root)?;
         // 按软件迁移目录（2026-11-05）。
