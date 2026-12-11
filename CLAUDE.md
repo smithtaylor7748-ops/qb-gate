@@ -184,7 +184,7 @@ IP 一变看门狗把文件锁上，中转会话里的搜索就全坏了。所�
 - Claude Code：面板数据目录里一份**中转专用副本**（`inventory::relay_cli_root`，`<数据目录>\relay-runtime\claude-code\<大小-修改时间>\claude.exe`），
   从启动官方用的那份（`preferred_exe`）复制、跟着它的版本走，旧版本副本顺手删。锁只拒绝「执行」，读和复制不受影响；复制出来的文件不带那条 Deny（实测），
   `workspace::launch` 起之前仍对它调一次 `unlock_paths` 兜底。它是下面「每一个 claude.exe 都要锁」唯一的例外。
-- 桌面端：直接起当前版本的 `app-<版本>\claude.exe`（本来就不上锁，硬约束 2），不走根上的存根。
+- 桌面端：直接起当前版本的 `app-<版本>\claude.exe`，不走根上的存根。0.25.23 起门关着、桌面端没开着时它是锁着的（硬约束 2），`workspace::launch` 起之前对这一份调 `unlock_paths`；它关了之后看门狗照门的状态补锁。
 - Codex：Store 版不在锁的清单里，照旧。
 
 官方那份一点没松：同一个文件，官方身份照旧要先验 IP 才解锁（`gated_for(Official) == gated()`）。
@@ -1952,7 +1952,7 @@ v0.8.0 之前四处各拼一份、已经对不上 —— 只用 winget 装的人
 
 例外只有两个：
 
-- 桌面端 `app-<版本>\claude.exe` —— 给它加 Deny ACE 会让桌面端开新窗口就崩，只能靠看门狗收；
+- 桌面端 `app-<版本>\claude.exe`（0.25.23 起不算例外了，但锁法不一样）—— 桌面端开着时给它加 Deny ACE，开新窗口就崩。所以它不进 `inventory::scan`，走 `gate::desktop_runtime`：`lock_all` 里先看桌面端开没开着（快照拿不到、有读不出路径的 `claude.exe` 都按开着算），没开着才锁每一个 `app-*`；`unlock_all` 一律解；看门狗每一轮在「存根锁着、桌面端没开着、还有没锁的」时补锁（拿着 `operations::exclusive()`，免得跟开门起桌面端撞上）；中转起它之前单独解那一份。`Update.exe` 不锁（它是更新程序；`app-*` 锁上后 `Update.exe --processStart` 照样起不来，替身实测）。面板没开着时没人补锁，要等下一次 `lock_all`；
 - **中转专用的 Claude Code 副本**（2026-11-13，`inventory::relay_cli_root`，使用者定的「中转站并不需要 IP 锁」）——
   不进 `inventory::scan`（不上锁、不当官方启动候选、不算外部副本、清副本不碰），不在 PATH 上，只由面板带着中转环境变量起。
   代价是本机多了一份**能被人专门去双击、拿来跑官方账户**的 claude.exe —— 门禁防的是「出口 IP 悄悄变了」，不防本机使用者自己，

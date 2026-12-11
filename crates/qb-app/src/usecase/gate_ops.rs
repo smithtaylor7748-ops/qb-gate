@@ -403,6 +403,15 @@ pub async fn run_watchdog(
         } else if state.manual_paused.load(Ordering::SeqCst) {
             rearm = false;
         }
+        // Squirrel 版桌面端的 `app-<版本>\claude.exe`（0.25.23）：门关着（存根锁着）、桌面端关了、
+        // 还没锁上 → 补锁。桌面端开着时 `lock_all` 不锁它（一锁开新窗口就崩），关了之后靠这里补上。
+        // 拿着 exclusive 做，免得跟「开门、起桌面端」撞上（`desktop_runtime::follow_stub`）。
+        if let Ok(_guard) = crate::operations::exclusive().await {
+            if let Some(note) = crate::gate::desktop_runtime::follow_stub() {
+                crate::audit::write(&note);
+                refresh_ui();
+            }
+        }
         if !watchdog::wait_for_next_check(
             &mut stop,
             &mut settings_changes,

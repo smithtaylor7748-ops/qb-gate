@@ -24,6 +24,7 @@
 //! README 合规边界那四条一条都没碰。
 
 pub mod allowlist;
+pub mod desktop_runtime;
 pub mod hook;
 pub mod judge;
 pub mod lease;
@@ -117,8 +118,8 @@ pub fn lock_all() -> Result<usize> {
         let mut n = 0;
         let mut failed: Vec<(PathBuf, GateError)> = Vec::new();
         for p in targets::lockable() {
-            // 双保险：即使 lockable() 哪天回归漏进了 app-* 副本，也不给它上锁 ——
-            // 一加 Deny，桌面端开新窗口就崩。
+            // 双保险：即使 lockable() 哪天回归漏进了 app-* 副本，也不在这里给它上锁 ——
+            // 桌面端开着时一加 Deny，开新窗口就崩。它走下面 `desktop_runtime` 那条（先看桌面端开没开着）。
             if targets::is_desktop_runtime_copy(&p) {
                 continue;
             }
@@ -127,6 +128,11 @@ pub fn lock_all() -> Result<usize> {
                 Err(e) => failed.push((p, e)),
             }
         }
+        // Squirrel 版桌面端真正的程序 `app-<版本>\claude.exe`（0.25.23）：桌面端没开着才锁，
+        // 开着就这一次先不锁，等它关了由看门狗补（`desktop_runtime::follow_stub`）。
+        let runtime = desktop_runtime::lock(sid);
+        n += runtime.locked;
+        failed.extend(runtime.failed);
         // MSIX 版桌面端加不了 Deny，改登记启动拦截（`msix_hook`）。登记失败只记一笔、不算上锁失败：
         // 算失败的话关门流程会反复重试、反复收进程，而那条路本来就还有看门狗巡检兜着。
         if let Some(note) = msix_hook::lock() {
@@ -148,7 +154,13 @@ pub fn lock_all() -> Result<usize> {
                     .join("；")
             )));
         }
-        crate::audit::write(&format!("已上锁 {n} 个可执行文件"));
+        crate::audit::write(&format!(
+            "已上锁 {n} 个可执行文件{}",
+            runtime
+                .skipped
+                .map(|why| format!("（桌面端程序 app-*\\claude.exe 这次没锁：{why}）"))
+                .unwrap_or_default()
+        ));
         Ok(n)
     })
 }
@@ -169,6 +181,10 @@ pub fn unlock_all() -> Result<usize> {
                 Err(e) => errors.push(format!("{}：{e}", p.display())),
             }
         }
+        // Squirrel 版桌面端的 `app-<版本>\claude.exe` 一律解（0.25.23）：面板起桌面端之前门已经开了。
+        let (runtime, runtime_errors) = desktop_runtime::unlock(sid);
+        n += runtime;
+        errors.extend(runtime_errors);
         // 门开了：撤掉 MSIX 版桌面端的启动拦截（撤不掉只记一笔 —— 面板自己经别名起它，不受影响）。
         if let Some(e) = msix_hook::unlock() {
             crate::audit::write(&e);
@@ -238,6 +254,12 @@ pub fn clean_stale_copies() -> Vec<(PathBuf, bool)> {
 pub fn collect_targets() -> Vec<targets::Target> {
     targets::lockable_with_kinds()
         .into_iter()
+        // Squirrel 版桌面端的 `app-<版本>\claude.exe` 也列出来（0.25.23 起门关着、桌面端没开着时会锁）。
+        .chain(
+            desktop_runtime::paths()
+                .into_iter()
+                .map(|p| (p, targets::TargetKind::DesktopRuntime)),
+        )
         .map(|(p, kind)| targets::Target {
             locked: is_locked(&p).unwrap_or(false),
             exists: p.exists(),

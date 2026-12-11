@@ -40,8 +40,9 @@
 //! （`Get-AppxPackage`），而这个文件只读文件系统 —— 在 [`super::claude_msix`]，启动与软件页都从那里拿。
 //! 它锁不上，进这张表也只会永远显示「没锁上」。
 //!
-//! 永远不收：`AnthropicClaude\app-*` 下那份（加 Deny 桌面端开新窗口就崩，档案 §1 第 2 条）、
-//! 任何 Electron 应用目录里的 `claude.exe`（同一个道理）、`claude-code-cli\` 下的 vendored 副本。
+//! 不进这张表：`AnthropicClaude\app-*` 下那份（桌面端开着时加 Deny，开新窗口就崩，档案 §1 第 2 条）——
+//! 0.25.23 起它另走一条路（[`desktop_runtime_exes`] → `gate::desktop_runtime`）：**只在桌面端没开着时锁**。
+//! 永远不收：任何别的 Electron 应用目录里的 `claude.exe`、`claude-code-cli\` 下的 vendored 副本。
 //!
 //! ⚠ `Npm` 不能锁：它是批处理，真正跑的是 `node.exe`。给 `.cmd` 加 Deny ExecuteFile
 //! 挡不住 `cmd.exe` 把它当文本读进去执行。界面上要如实说「执行锁管不到这一份」。
@@ -226,10 +227,23 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
 
 /// `AnthropicClaude\app-<版本>\` 下的桌面端运行时副本。
 ///
-/// **给它加 Deny ACE，桌面端开新窗口就崩**（档案 §1 第 2 条）。这条判断是
-/// 把它排除在上锁清单之外的那道闸，`gate::lock_all` 里还有一道同样的保险。
+/// **桌面端开着时给它加 Deny ACE，开新窗口就崩**（档案 §1 第 2 条）。这条判断是
+/// 把它排除在普通上锁清单之外的那道闸，`gate::lock_all` 里还有一道同样的保险；
+/// 它自己的锁走 [`desktop_runtime_exes`]（桌面端没开着才锁）。
 pub fn is_desktop_runtime_copy(p: &Path) -> bool {
     norm(p).contains("\\anthropicclaude\\app-")
+}
+
+/// Squirrel 装法下每一个 `app-<版本>\claude.exe`（新到旧，只要存在的）。
+///
+/// 0.25.23 起门关着、桌面端没开着时也上锁（`gate::desktop_runtime`）。**每次上锁都重新扫**：
+/// Squirrel 每次更新都新建 `app-<新版本>`，新文件不带 Deny。
+pub fn desktop_runtime_exes(local: &Path) -> Vec<PathBuf> {
+    desktop_app_dirs(local)
+        .into_iter()
+        .map(|(_, dir)| dir.join("claude.exe"))
+        .filter(|p| p.is_file())
+        .collect()
 }
 
 /// Squirrel 装的桌面端**现在用的那一版**：`<local>\AnthropicClaude\app-<最大版本>`，返回（版本号, 目录）。
@@ -1128,6 +1142,25 @@ mod tests {
             .map(|(v, _)| v)
             .collect();
         assert_eq!(versions, ["2.9939.2", "2.9939.1", "2.7032.0", "1.9.0"]);
+    }
+
+    /// 0.25.23：每一个 `app-*` 里的 `claude.exe` 都要锁（新到旧），目录里没有程序的不算；
+    /// 存根、`Update.exe` 不在这里（存根在普通清单里，`Update.exe` 不锁）。
+    #[test]
+    fn every_app_folder_claude_exe_is_a_runtime_lock_target() {
+        let t = Tree::new("desktop-runtime");
+        let local = t.base.join("local");
+        assert!(desktop_runtime_exes(&local).is_empty());
+        t.file(r"local\AnthropicClaude\app-1.9.0\claude.exe");
+        t.file(r"local\AnthropicClaude\app-2.9939.2\claude.exe");
+        std::fs::create_dir_all(local.join(r"AnthropicClaude\app-3.0.0")).unwrap();
+        t.file(r"local\AnthropicClaude\claude.exe");
+        t.file(r"local\AnthropicClaude\Update.exe");
+        let got = desktop_runtime_exes(&local);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got[0].ends_with(r"app-2.9939.2\claude.exe"));
+        assert!(got[1].ends_with(r"app-1.9.0\claude.exe"));
+        assert!(got.iter().all(|p| is_desktop_runtime_copy(p)));
     }
 
     #[test]

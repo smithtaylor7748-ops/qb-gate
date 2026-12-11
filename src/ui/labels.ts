@@ -31,6 +31,7 @@ export const TARGET_KIND_LABEL: Record<string, string> = {
   NativeVersion: "安装器版本库",
   EditorExtension: "编辑器扩展自带",
   DesktopStub: "桌面端存根",
+  DesktopRuntime: "桌面端程序",
   StaleCopy: "升级残留",
   CodexCli: "Codex CLI",
 };
@@ -47,6 +48,8 @@ export const TARGET_KIND_HINT: Record<string, string> = {
     "~\\.local\\share\\claude\\versions\\<版本> —— 官方安装器存的每个版本都是一份完整的二进制，漏锁一份就是一个绕过入口",
   EditorExtension: "VS Code / Cursor 等编辑器里 Claude Code 扩展自带的那份",
   DesktopStub: "桌面端的 Squirrel 存根，开始菜单的快捷方式指向它",
+  DesktopRuntime:
+    "Squirrel 装法真正运行的 app-<版本>\\claude.exe。桌面端开着时不锁（一锁开新窗口就崩），门关着、桌面端关了才锁",
   StaleCopy: "升级留下的旧副本，没有执行锁，是能绕过门禁的入口",
   CodexCli:
     "Codex CLI。默认归门禁管；在「IP 锁」弹窗里把 GPT 移出门禁后就不再出现在这里",

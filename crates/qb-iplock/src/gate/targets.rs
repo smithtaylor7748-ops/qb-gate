@@ -13,11 +13,12 @@
 //!
 //! 仍然成立的三条：
 //!
-//! * `%LOCALAPPDATA%\AnthropicClaude\app-<版本>\claude.exe` **不锁** ——
-//!   一加 Deny，桌面端开新窗口就崩。那份只能靠看门狗收。这是已知残留缺口：
-//!   刻意翻进 app-* 目录直接双击能绕开**启动**门禁；2026-12-10 起看门狗只要见到桌面端开着
-//!   （门开没开都算），就按 IP 锁里设的巡检间隔核出口 IP，核不过就收。
-//!   要彻底堵死需要 AppLocker / WDAC，不在本项目范围。
+//! * `%LOCALAPPDATA%\AnthropicClaude\app-<版本>\claude.exe` **不进这张清单** ——
+//!   桌面端开着时一加 Deny，开新窗口就崩。0.25.23 起它另走 `gate::desktop_runtime`：
+//!   门关着、桌面端没开着时才锁，开门一律解，看门狗每一轮补；显示在 [`TargetKind::DesktopRuntime`]。
+//!   桌面端开着、门却关着的那段（多半是门关之前就开着的）照旧靠看门狗：2026-12-10 起它只要见到
+//!   桌面端开着（门开没开都算），就按 IP 锁里设的巡检间隔核出口 IP，核不过就收。
+//!   内核级的拦截在设置里的「系统级执行锁」（0.25.22，`gate::system_lock`）。
 //! * MSIX 版桌面端（2026-12-10 起官方更新默认换成了它，`install::claude_msix`）**锁不上**：
 //!   `WindowsApps` 下的文件归 TrustedInstaller，改不了 ACL。开始菜单直接打开就绕开了启动门禁，
 //!   补位的是上一条同一个巡检。不进这张清单 —— 进了也只会永远显示「没锁上」。
@@ -54,6 +55,9 @@ pub enum TargetKind {
     EditorExtension,
     /// 桌面端 Squirrel 存根 —— 开始菜单与桌面的 Claude.lnk 指向它
     DesktopStub,
+    /// Squirrel 版桌面端真正运行的 `app-<版本>\claude.exe`（0.25.23）：**只在桌面端没开着时锁**
+    /// （开着时一加 Deny 开新窗口就崩），见 `gate::desktop_runtime`。不在 [`lockable`] 里。
+    DesktopRuntime,
     /// 升级残留的旧副本，**没有 Deny ACL，是可绕过的执行副本**
     StaleCopy,
     /// Codex CLI。**只在设置里打开「Codex 也归门禁管」之后才会出现在清单里。**
@@ -196,6 +200,8 @@ pub fn kind_of(p: &Path) -> TargetKind {
     } else if lower.contains("\\claude-code\\") {
         // `Claude\claude-code\`、`Claude-NEW1\claude-code\`、MSIX 的 LocalCache 里那份都是这个形状。
         TargetKind::CliVersioned
+    } else if is_desktop_runtime_copy(p) {
+        TargetKind::DesktopRuntime
     } else if p
         .parent()
         .and_then(|d| d.file_name())
@@ -273,6 +279,13 @@ mod tests {
         assert_eq!(
             kind_of(Path::new(r"C:\Users\me\.local\bin\claude.exe")),
             TargetKind::Cli
+        );
+        // 0.25.23：app-* 里那份有自己的一类（只在桌面端没开着时锁）
+        assert_eq!(
+            kind_of(Path::new(
+                r"C:\Users\me\AppData\Local\AnthropicClaude\app-18.57950.2\claude.exe"
+            )),
+            TargetKind::DesktopRuntime
         );
     }
 

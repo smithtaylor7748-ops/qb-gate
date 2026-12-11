@@ -1440,6 +1440,13 @@ pub async fn launch(
         if client == Client::ClaudeCode {
             crate::gate::unlock_paths(std::slice::from_ref(&exe));
         }
+        // Squirrel 版桌面端起的是 `app-<版本>\claude.exe`：0.25.23 起门关着、桌面端没开着时它是锁着的
+        // （`gate::desktop_runtime`），中转不归 IP 锁管，起之前解开这一份；它关了之后看门狗会照门的状态补锁。
+        if client == Client::ClaudeDesktop
+            && crate::install::inventory::is_desktop_runtime_copy(&exe)
+        {
+            crate::gate::unlock_paths(std::slice::from_ref(&exe));
+        }
         exe
     } else {
         crate::launch::resolve(target)?
