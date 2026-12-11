@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.25.23 — 2026-12-10
+## 0.25.23 — 2026-12-11
 
 - **旧装法桌面端的 `app-<版本>\claude.exe` 也锁上**（`gate::desktop_runtime`）：以前它永远不锁（桌面端开着时加 Deny，开新窗口就崩），门关着时直接双击它、或者 `Update.exe --processStart claude.exe` 都能绕开启动门禁，只靠看门狗收。现在：
   - `lock_all` 里桌面端没开着才锁每一个 `app-*`（快照拿不到、有读不出路径的 `claude.exe` 都按开着算）；开着就这一次先不锁，日志写明；
